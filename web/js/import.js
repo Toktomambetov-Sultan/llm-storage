@@ -13,18 +13,18 @@ const ImportPage = {
     el.insertAdjacentHTML('beforeend', `<div class="page-scroll"><div class="page-in">
       <div class="page-head">
         <div class="grow"><h1>Import past conversations</h1><p>Turn what you've told Claude before into memories. Only what was said is read: your messages and Claude's replies, not tool output or file contents. Anything that looks like a password, key or token is removed before a model sees it.</p></div>
-        <div class="row"><button id="im-refresh">${icon('refresh')} Refresh</button></div>
+        <div class="row"><button id="im-refresh" data-busy="icon">${icon('refresh')} Refresh</button></div>
       </div>
-      <div id="im"><div class="insp-empty">Looking for conversations…</div></div>
+      <div id="im">${App.skeleton('rows', 3)}</div>
     </div></div>`);
-    $('#im-refresh').onclick = () => this.refresh();
+    $('#im-refresh').onclick = () => App.busy($('#im-refresh'), () => this.refresh());
     this.refresh();
   },
   unmount() { clearTimeout(this._t); this._t = null; this.el = null; },
   update() { this.refresh(); },
 
-  async refresh() {
-    try { this.d = await App.api('GET', '/api/import'); }
+  async refresh(quiet = false) {
+    try { this.d = await App.api('GET', '/api/import', undefined, { quiet }); }
     catch (e) { const b = $('#im'); if (b) b.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; return; }
     if (!this.el) return;
     // new conversations with something to import start selected; the user's choices are kept
@@ -41,7 +41,7 @@ const ImportPage = {
     this._t = setTimeout(async () => {
       if (!this.el || !document.contains(this.el)) return;
       const was = this.d?.running;
-      await this.refresh();
+      await this.refresh(true);
       if (was && !this.d?.running) {
         const j = this.d.job || {};
         App.flash(j.status === 'done' ? `Import finished: ${j.notes.created} new memories` : j.status === 'paused' ? 'Import paused: usage limit reached' : `Import ${j.status}`, { bad: j.status === 'error' });
@@ -160,18 +160,18 @@ const ImportPage = {
     $$('[data-note]', box).forEach(a => a.onclick = ev => { ev.preventDefault(); NoteView.open(a.dataset.note); });
     $$('[data-rmup]', box).forEach(b => b.onclick = async () => {
       if (!await App.ask({ title: 'Remove this export file?', text: 'Memories already imported from it stay.', okText: 'Remove', danger: true })) return;
-      try { await App.api('DELETE', `/api/import/uploads/${encodeURIComponent(b.dataset.rmup)}`); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
+      try { await App.busy(b, () => App.api('DELETE', `/api/import/uploads/${encodeURIComponent(b.dataset.rmup)}`)); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
     });
     const start = $('#im-start', box);
     if (start) start.onclick = () => this.start([...this.sel]);
     const resume = $('#im-resume', box);
     if (resume) resume.onclick = () => this.start([...this.sel], true);
     const stop = $('#im-stop', box);
-    if (stop) stop.onclick = async () => { try { await App.api('POST', '/api/import/stop'); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); } };
+    if (stop) stop.onclick = async () => { try { await App.busy(stop, () => App.api('POST', '/api/import/stop')); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); } };
     const forget = $('#im-forget', box);
     if (forget) forget.onclick = async () => {
       if (!await App.ask({ title: 'Forget everything imported?', text: `${App.num(this.d.sources.imported_notes)} memories created by imports are deleted. Memories from your chats here stay. You can import again afterwards.`, okText: 'Forget', danger: true })) return;
-      try { const r = await App.api('POST', '/api/import/forget', { keys: null }); App.flash(`Forgot ${r.notes} memories`); App.poll(); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
+      try { const r = await App.busy(forget, () => App.api('POST', '/api/import/forget', { keys: null })); App.flash(`Forgot ${r.notes} memories`); App.poll(); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
     };
     const file = $('#im-file', box);
     file.onchange = () => { this.upload([...file.files]); file.value = ''; };
@@ -185,7 +185,7 @@ const ImportPage = {
     for (const f of files) {
       if (!/\.(zip|json)$/i.test(f.name)) { App.flash(`${f.name}: expected the .zip from the claude.ai export`, { bad: true }); continue; }
       const drop = $('#im-drop');
-      if (drop) drop.textContent = `Reading ${f.name}…`;
+      if (drop) { drop.classList.add('reading'); drop.innerHTML = `<span class="spinner"></span> Reading ${esc(f.name)}…`; }
       try {
         const r = await fetch(`/api/import/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
         const j = await r.json().catch(() => ({}));
@@ -203,7 +203,7 @@ const ImportPage = {
       if (!ok) return;
     }
     try {
-      await App.api('POST', '/api/import/start', { keys });
+      await App.busy($(resume ? '#im-resume' : '#im-start'), () => App.api('POST', '/api/import/start', { keys }));
       this.refresh();
     } catch (err) { App.flash(err.message, { bad: true }); }
   },

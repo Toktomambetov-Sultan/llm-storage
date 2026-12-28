@@ -15,6 +15,12 @@ const App = {
 
   // ---------------- API ----------------
   async api(method, path, body, opts = {}) {
+    if (opts.quiet) return App._api(method, path, body, opts);
+    App.loadStart();
+    try { return await App._api(method, path, body, opts); }
+    finally { App.loadEnd(); }
+  },
+  async _api(method, path, body, opts = {}) {
     let r;
     try {
       r = await fetch(path, {
@@ -37,6 +43,44 @@ const App = {
     return ct.includes('json') ? r.json() : r.text();
   },
 
+  // ---------------- loading feedback ----------------
+  // The top bar shows for a request that takes more than a moment (polls pass {quiet: true}).
+  _pending: 0, _barT: null,
+  loadStart() {
+    if (App._pending++ > 0) return;
+    clearTimeout(App._barT);
+    App._barT = setTimeout(() => {
+      let b = $('#topbar');
+      if (!b) { b = document.createElement('div'); b.id = 'topbar'; b.setAttribute('aria-hidden', 'true'); document.body.appendChild(b); }
+      b.className = ''; void b.offsetWidth; b.className = 'on';
+    }, 250);
+  },
+  loadEnd() {
+    if (--App._pending > 0) return;
+    App._pending = 0;
+    clearTimeout(App._barT);
+    const b = $('#topbar');
+    if (b && b.classList.contains('on')) { b.className = 'done'; setTimeout(() => { if (b.className === 'done') b.className = ''; }, 500); }
+  },
+  // Run fn with btn showing a spinner and disabled; a second click while it runs is ignored.
+  async busy(btn, fn) {
+    if (!btn) return fn();
+    if (btn.classList.contains('is-busy')) return;
+    const was = btn.disabled;
+    btn.classList.add('is-busy'); btn.setAttribute('aria-busy', 'true'); btn.disabled = true;
+    try { return await fn(); }
+    finally { btn.classList.remove('is-busy'); btn.removeAttribute('aria-busy'); btn.disabled = was; }
+  },
+  // Placeholders shaped like what is loading: 'cards' (a notes grid), 'tiles', 'rows', 'doc' (a drawer)
+  skeleton(kind, n = 6) {
+    const line = (w, h) => `<div class="skel skel-line" style="width:${w}%${h ? `;height:${h}px` : ''}"></div>`;
+    const wrap = inner => `<div class="skel-wrap" aria-busy="true" aria-label="Loading">${inner}</div>`;
+    if (kind === 'cards') return wrap(`<div class="notes-grid">${Array.from({ length: n }, (_, i) => `<div class="skel-card">${line(28, 14)}${line(70 - (i % 3) * 10, 14)}${line(95)}${line(88)}${line(60 - (i % 2) * 15)}</div>`).join('')}</div>`);
+    if (kind === 'tiles') return wrap(`<div class="tiles">${Array.from({ length: n }, () => `<div class="skel-card">${line(45)}${line(60, 26)}${line(80)}</div>`).join('')}</div><div class="skel-card" style="height:220px">${line(30, 14)}${line(55)}</div>`);
+    if (kind === 'rows') return wrap(`<div class="skel-stack">${Array.from({ length: n }, (_, i) => `<div class="skel-card">${line(35 + (i % 3) * 12, 14)}${line(85)}${line(60)}</div>`).join('')}</div>`);
+    return wrap(`<div class="skel-stack">${line(30, 18)}${line(100)}${line(95)}${line(80)}<div style="height:14px"></div>${line(25, 14)}${line(100, 8)}${line(70)}<div style="height:14px"></div>${line(25, 14)}${line(90)}${line(85)}${line(75)}</div>`);
+  },
+
   // ---------------- toasts ----------------
   flash(msg, opts = {}) {
     const box = $('#flash');
@@ -51,7 +95,7 @@ const App = {
     }
     box.appendChild(t);
     while (box.children.length > 3) box.firstChild.remove();
-    setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, opts.ms || (opts.bad ? 6000 : 2600));
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, opts.ms || (opts.bad ? 6000 : 2600));
   },
 
   // ---------------- dialog ----------------
@@ -156,8 +200,10 @@ const App = {
     const v = $('#viewer');
     $('#vtitle').textContent = top.title;
     $('#vactions').innerHTML = top.actions;
-    $('#vdoc').innerHTML = top.html;
-    $('#vdoc').scrollTop = 0;
+    const doc = $('#vdoc');
+    doc.innerHTML = top.html;
+    doc.scrollTop = 0;
+    doc.classList.remove('swap'); void doc.offsetWidth; doc.classList.add('swap');
     $('#vback').hidden = App.viewerStack.length < 2;
     hydrateIcons(v);
     v.classList.add('open');
@@ -230,7 +276,7 @@ const App = {
   },
   async poll() {
     try {
-      const s = await App.api('GET', '/api/status');
+      const s = await App.api('GET', '/api/status', undefined, { quiet: true });
       const prevRunning = JSON.stringify(App.status?.running || {});
       App.status = s;
       App.renderStatus();
@@ -256,7 +302,8 @@ const App = {
 
   // ---------------- chats sidebar ----------------
   async refreshChats() {
-    try { App.chats = await App.api('GET', '/api/chats'); } catch { return; }
+    try { App.chats = await App.api('GET', '/api/chats', undefined, { quiet: App.chatsLoaded }); } catch { return; }
+    App.chatsLoaded = true;
     App.renderChats();
   },
   renderChats() {
@@ -264,6 +311,10 @@ const App = {
     const f = $('#chat-filter').value.trim().toLowerCase();
     const list = App.chats.filter(c => !f || c.title.toLowerCase().includes(f) || (c.last || '').toLowerCase().includes(f));
     const active = App.pageName === 'chat' ? App.page?.chatId : null;
+    if (!App.chatsLoaded) {
+      box.innerHTML = `<div class="skel-wrap" aria-busy="true" aria-label="Loading chats" style="padding:4px 10px;display:flex;flex-direction:column;gap:12px">${[70, 55, 80, 45].map(w => `<div class="skel skel-line" style="width:${w}%"></div>`).join('')}</div>`;
+      return;
+    }
     if (!list.length) {
       box.innerHTML = `<div class="side-empty">${f ? 'No chats match.' : 'No chats yet.'}</div>`;
       return;
@@ -364,6 +415,7 @@ const App = {
       if (off) el.appendChild(off);
       App.pageName = page;
       App.page = App.pages[page];
+      el.classList.remove('page-enter'); void el.offsetWidth; el.classList.add('page-enter');
       App.page.mount(el, param);
     }
     $('#top-title').textContent = { chat: 'Chat', memory: 'Memory', graph: 'Knowledge graph', metrics: 'Metrics', import: 'Import' }[page];
@@ -374,7 +426,11 @@ const App = {
   // ---------------- settings ----------------
   async openSettings() {
     let data;
-    try { data = await App.api('GET', '/api/settings'); } catch (e) { return App.flash(e.message, { bad: true }); }
+    const fresh = !$('#viewer').classList.contains('open') || App.viewerStack.at(-1)?.key !== 'settings';
+    if (fresh) App.openViewer({ title: 'Settings', key: 'settings', html: App.skeleton('doc') });
+    try { data = await App.api('GET', '/api/settings'); }
+    catch (e) { if (App.viewerStack.at(-1)?.key === 'settings') App.closeViewer(); return App.flash(e.message, { bad: true }); }
+    if (fresh && App.viewerStack.at(-1)?.key !== 'settings') return;      // closed or moved on while loading
     const s = data.settings;
     const theme = localStorage.getItem('theme') || 'system';
     const opt = (list, cur) => list.map(m => `<option value="${m.id}"${m.id === cur ? ' selected' : ''}>${esc(m.name)} · ${esc(m.desc)}</option>`).join('');
@@ -440,7 +496,7 @@ const App = {
         const saveKey = async () => {
           const k = keyIn.value.trim();
           if (!k) return App.flash('Paste a key first.', { bad: true });
-          try { await App.api('PUT', '/api/settings', { api_key: k }); App.flash('Key saved. Live mode is on.'); await App.poll(); App.openSettingsAgain(); }
+          try { await App.busy($('#s-key-save', root), () => App.api('PUT', '/api/settings', { api_key: k })); App.flash('Key saved. Live mode is on.'); await App.poll(); App.openSettingsAgain(); }
           catch (e) { App.flash(e.message, { bad: true }); }
         };
         $('#s-key-save', root).onclick = saveKey;
@@ -485,8 +541,13 @@ const App = {
       if (b) { const code = b.closest('.codeblock').querySelector('code').textContent; App.copy(code); }
     });
     addEventListener('online', () => App.poll());
-    await Promise.all([App.poll(), App.refreshChats()]);
-    App.route();
+    App.renderChats();                                   // placeholders until the list arrives
+    const chats = App.refreshChats();
+    await App.poll();
+    // only the chat page needs the chat list to pick what to show; other pages start at once
+    const first = location.hash.replace(/^#\/?/, '').split('/')[0];
+    if (first && first !== 'chat' && App.pages[first]) { App.route(); await chats; }
+    else { await chats; App.route(); }
     setInterval(() => { if (!document.hidden) App.poll(); }, 4000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { App.poll(); App.refreshChats(); } });
   },

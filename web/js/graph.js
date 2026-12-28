@@ -19,6 +19,7 @@ const GraphPage = {
         </div>
       </div>
       <div class="gtip" id="gtip" hidden></div>
+      <div class="graph-loading" id="gload" role="status"><div class="gl-in"><div class="gl-dots"><i></i><i></i><i></i></div><span id="gload-t">Loading your notes…</span></div></div>
       <div class="graph-empty" id="gempty" hidden><div class="empty-state">${icon('graph')}<h3>No notes yet</h3><p>As the agent writes memories, they appear here, linked to related ones.</p></div></div>
     </div>`);
     this.cv = $('#gcanvas');
@@ -34,7 +35,7 @@ const GraphPage = {
     this.bind();
     $('#gsearch').oninput = e => { this.q = e.target.value.trim().toLowerCase(); this.focusSearch(); };
     $('#gfit').onclick = () => this.fit(true);
-    $('#grefresh').onclick = () => this.load();
+    $('#grefresh').onclick = () => App.busy($('#grefresh'), () => this.load());
     $('#gsource').onchange = e => { this.src = e.target.value; this.build(true); };
     this.size();
     this.load();
@@ -67,7 +68,15 @@ const GraphPage = {
 
   async load() {
     let g;
-    try { g = await App.api('GET', '/api/memory/graph'); } catch (e) { return App.flash(e.message, { bad: true }); }
+    const ov = $('#gload');
+    try { g = await App.api('GET', '/api/memory/graph'); }
+    catch (e) { if (ov) ov.remove(); return App.flash(e.message, { bad: true }); }
+    if (!this.el || !document.contains(this.cv)) return;
+    if (ov && g.nodes.length > 60) {
+      // the first layout runs synchronously: say what is happening and let that paint first
+      $('#gload-t').textContent = `Laying out ${g.nodes.length} notes and ${g.edges.length} links…`;
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
     this.g = g;
     this._n = g.nodes.length;
     // sources: imported projects, claude.ai and chats here. Too many for colours to tell apart,
@@ -80,6 +89,7 @@ const GraphPage = {
     sel.hidden = srcs.length < 2;
     sel.innerHTML = `<option value="">All sources (${g.nodes.length})</option>` + srcs.map(([s, c]) => `<option value="${esc(s)}"${s === this.src ? ' selected' : ''}>${esc(s)} (${c})</option>`).join('');
     this.build(false);
+    if (ov) { ov.classList.add('gone'); setTimeout(() => ov.remove(), 400); }
   },
 
   build(refit) {

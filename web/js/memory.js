@@ -6,11 +6,20 @@ const KIND_HELP = {
   procedural: 'How something is done, or how the user wants things done',
 };
 
+const PAGE_SIZE = 60;                 // note cards drawn per page of the list
+
 const NoteView = {
   async open(id) {
+    // the drawer opens at once with a placeholder, and fills in when the note arrives
+    const key = 'note:' + id;
+    App.openViewer({ title: 'Loading…', key, html: App.skeleton('doc') });
     let n;
     try { n = await App.api('GET', `/api/memory/notes/${encodeURIComponent(id)}`); }
-    catch (e) { return App.flash(e.status === 404 ? 'That memory no longer exists (it was deleted or merged).' : e.message, { bad: true }); }
+    catch (e) {
+      if (App.viewerStack.at(-1)?.key === key) App.viewerBack();
+      return App.flash(e.status === 404 ? 'That memory no longer exists (it was deleted or merged).' : e.message, { bad: true });
+    }
+    if (App.viewerStack.at(-1)?.key !== key) return;          // closed, or another note opened meanwhile
     const strength = Math.min(1, n.effective_strength / 2);
     const linkBtn = l => `<button class="nv-link" data-note="${l.id}">${icon('link')}<span style="flex:1;color:var(--ink)"><b>${esc(l.title || l.id)}</b>${l.why ? `<br><span>${esc(l.why)}</span>` : ''}</span></button>`;
     const html = `
@@ -41,7 +50,7 @@ const NoteView = {
         $('#nv-del', acts).onclick = async () => {
           if (!await App.ask({ title: 'Delete this memory?', text: `“${n.title}” will be deleted, and links to it removed from other notes.`, okText: 'Delete', danger: true })) return;
           try {
-            await App.api('DELETE', `/api/memory/notes/${n.id}`);
+            await App.busy($('#nv-del', acts), () => App.api('DELETE', `/api/memory/notes/${n.id}`));
             App.flash('Memory deleted');
             App.viewerStack.pop();
             App.viewerStack.length ? App._renderViewer() : App.closeViewer();
@@ -70,10 +79,10 @@ const NoteView = {
       const content = $('#ne-content', root).value.trim();
       if (!content) return App.flash("The note can't be empty.", { bad: true });
       try {
-        await App.api('PATCH', `/api/memory/notes/${n.id}`, {
+        await App.busy($('#ne-save', root), () => App.api('PATCH', `/api/memory/notes/${n.id}`, {
           title: $('#ne-title', root).value, content, kind: $('#ne-kind', root).value,
           tags: $('#ne-tags', root).value.split(',').map(s => s.trim()).filter(Boolean), context: $('#ne-context', root).value,
-        });
+        }));
         App.flash('Saved');
         NoteView.open(n.id);
         App.page?.refresh?.();
@@ -107,7 +116,7 @@ const MemoryPage = {
         <select id="m-sort" aria-label="Sort">${[['recent', 'Newest'], ['strength', 'Strongest'], ['accessed', 'Recently recalled'], ['links', 'Most linked'], ['title', 'Title']].map(([v, l]) => `<option value="${v}"${v === this.sort ? ' selected' : ''}>${l}</option>`).join('')}</select>
       </div>
       <div id="m-count" class="meta" style="margin-bottom:10px"></div>
-      <div id="m-list"></div>
+      <div id="m-list">${App.skeleton('cards', 9)}</div>
     </div></div>`);
     $('#m-q').oninput = () => { clearTimeout(this._t); this._t = setTimeout(() => { this.q = $('#m-q').value; this.refresh(); }, 200); };
     $$('.seg button', el).forEach(b => b.onclick = () => { this.kind = b.dataset.k; $$('.seg button', el).forEach(x => x.setAttribute('aria-pressed', x === b)); this.refresh(); });
@@ -125,7 +134,7 @@ const MemoryPage = {
     $('#m-test').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); test(); } };
     this.refresh();
   },
-  unmount() {},
+  unmount() { this._io?.disconnect(); },
   update(param) { this.refresh(); if (param) NoteView.open(param); },
   onStatus(s) { if (this._lastCount !== undefined && s.notes !== this._lastCount) this.refresh(); },
 
@@ -133,8 +142,12 @@ const MemoryPage = {
     const list = $('#m-list');
     if (!list) return;
     let data;
+    const seq = this._seq = (this._seq || 0) + 1;              // typing fast: only the last answer counts
+    if (!list.querySelector('.skel-wrap')) list.classList.add('refreshing');
     try { data = await App.api('GET', `/api/memory/notes?q=${encodeURIComponent(this.q)}&kind=${this.kind}&sort=${this.sort}`); }
-    catch (e) { list.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; return; }
+    catch (e) { if (seq === this._seq) { list.classList.remove('refreshing'); list.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; } return; }
+    if (seq !== this._seq || !document.contains(list)) return;
+    list.classList.remove('refreshing');
     this._lastCount = data.total;
     const notes = data.notes;
     $('#m-count').textContent = data.total ? (notes.length === data.total ? `${data.total} note${data.total === 1 ? '' : 's'}` : `${notes.length} of ${data.total} notes`) : '';
@@ -144,24 +157,44 @@ const MemoryPage = {
       return;
     }
     if (!notes.length) { list.innerHTML = `<div class="empty-state">${icon('search')}<h3>No notes match</h3><p>Try other words or another kind.</p></div>`; return; }
-    list.innerHTML = `<div class="notes-grid">${notes.map((n, i) => `
-      <button class="ncard${n.superseded_by ? ' superseded' : ''}" data-note="${n.id}" style="animation-delay:${Math.min(i, 20) * 20}ms">
+    // Hundreds of cards drawn at once block the page and delay its first paint: draw a page of
+    // them, and the next page when the end of the list scrolls into view.
+    list.innerHTML = '<div class="notes-grid"></div><div class="more-sentinel" aria-hidden="true"></div>';
+    const grid = list.firstChild, sentinel = list.lastChild;
+    let shown = 0;
+    const more = () => {
+      const batch = notes.slice(shown, shown + PAGE_SIZE);
+      grid.insertAdjacentHTML('beforeend', batch.map((n, j) => this.cardHTML(n, shown + j)).join(''));
+      $$('[data-note]:not([data-wired])', grid).forEach(b => { b.dataset.wired = '1'; b.onclick = () => NoteView.open(b.dataset.note); });
+      shown += batch.length;
+      if (shown >= notes.length) { this._io?.disconnect(); sentinel.remove(); }
+    };
+    this._io?.disconnect();
+    more();
+    if (shown < notes.length) {
+      this._io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: '600px' });
+      this._io.observe(sentinel);
+    }
+  },
+
+  cardHTML(n, i) {
+    return `
+      <button class="ncard${n.superseded_by ? ' superseded' : ''}" data-note="${n.id}" style="animation-delay:${Math.min(i % PAGE_SIZE, 20) * 20}ms">
         <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span>${n.superseded_by ? '<span class="chip warn">outdated</span>' : ''}<span class="when">${App.ago(n.created)}</span></span>
         <h3>${esc(n.title || n.content.slice(0, 60))}</h3>
         <p>${esc(n.content)}</p>
         ${n.tags.length ? `<span class="tags">${n.tags.slice(0, 4).map(t => `<span class="chip">${esc(t)}</span>`).join('')}</span>` : ''}
         <span class="nc-foot"><span title="Strength">${icon('brain')}</span><span class="bar s"><i style="width:${Math.max(2, Math.min(1, n.effective_strength / 2) * 100)}%"></i></span><span>${icon('link')} ${n.links.length}</span></span>
-      </button>`).join('')}</div>`;
-    $$('[data-note]', list).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
+      </button>`;
   },
 
   async test() {
     const q = $('#m-test').value.trim();
     const out = $('#m-test-out');
     if (!q) { out.innerHTML = '<div class="meta">Type a message to test.</div>'; return; }
-    out.innerHTML = '<div class="meta"><span class="dot run"></span> Recalling…</div>';
+    out.innerHTML = '<div class="meta" style="display:flex;align-items:center;gap:8px"><span class="dot run"></span><span class="shimmer">Recalling: cues, then links…</span></div>';
     try {
-      const r = await App.api('POST', '/api/memory/search', { q });
+      const r = await App.busy($('#m-test-go'), () => App.api('POST', '/api/memory/search', { q }));
       out.innerHTML = r.items.length ? `<div class="meta" style="margin-bottom:8px">${r.items.length} recalled in ${App.ms(r.ms)}</div><div class="rc-list">${r.items.map((x, i) => ChatPage.rcardHTML(x, i)).join('')}</div>` : '<div class="meta">Nothing would be recalled for that.</div>';
       $$('[data-note]', out).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
     } catch (e) { out.innerHTML = `<div class="msg-err">${esc(e.message)}</div>`; }
@@ -176,7 +209,10 @@ const MemoryPage = {
     if (text === null) return;
     if (!text.trim()) return App.flash('The memory is empty.', { bad: true });
     try {
-      const r = await App.api('POST', '/api/memory/notes', { content: text, kind: kind || null });
+      const b = $('#m-add');
+      if (b) { b.disabled = true; b.innerHTML = `<span class="spinner"></span> Writing notes…`; }
+      const r = await App.api('POST', '/api/memory/notes', { content: text, kind: kind || null })
+        .finally(() => { const x = $('#m-add'); if (x) { x.disabled = false; x.innerHTML = `${icon('plusnote')} Add memory`; } });
       const c = r.events.filter(e => e.type === 'created').length;
       const m = r.events.filter(e => e.type === 'merged').length;
       App.flash(c ? `${c} note${c === 1 ? '' : 's'} added` : m ? 'Already known: merged into an existing note' : 'Nothing new to add');
@@ -187,7 +223,7 @@ const MemoryPage = {
   async sleep() {
     const b = $('#m-sleep');
     b.disabled = true;
-    b.innerHTML = `${icon('sleep')} Sleeping…`;
+    b.innerHTML = `<span class="spinner"></span> Sleeping…`;
     try {
       const r = await App.api('POST', '/api/memory/consolidate');
       const parts = [];

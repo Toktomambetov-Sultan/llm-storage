@@ -6,14 +6,14 @@ const MetricsPage = {
     el.insertAdjacentHTML('beforeend', `<div class="page-scroll"><div class="page-in">
       <div class="page-head">
         <div class="grow"><h1>Metrics</h1><p>Every turn is measured. Compare chats with memory on against memory-off chats (the baseline that sends the whole conversation).</p></div>
-        <div class="row"><button id="mx-refresh">${icon('refresh')} Refresh</button><button id="mx-clear" class="danger">${icon('trash')} Clear</button></div>
+        <div class="row"><button id="mx-refresh" data-busy="icon">${icon('refresh')} Refresh</button><button id="mx-clear" class="danger">${icon('trash')} Clear</button></div>
       </div>
-      <div id="mx"></div>
+      <div id="mx">${App.skeleton('tiles', 5)}</div>
     </div></div>`);
-    $('#mx-refresh').onclick = () => this.refresh();
+    $('#mx-refresh').onclick = () => App.busy($('#mx-refresh'), () => this.refresh());
     $('#mx-clear').onclick = async () => {
       if (!await App.ask({ title: 'Clear all metrics?', text: 'Turn measurements are deleted. Chats and memories stay.', okText: 'Clear', danger: true })) return;
-      try { await App.api('DELETE', '/api/metrics'); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
+      try { await App.busy($('#mx-clear'), () => App.api('DELETE', '/api/metrics')); this.refresh(); } catch (e) { App.flash(e.message, { bad: true }); }
     };
     this._theme = () => this.data && this.render();
     addEventListener('themechange', this._theme);
@@ -27,10 +27,12 @@ const MetricsPage = {
   async refresh() {
     try {
       [this.data, this.ev] = await Promise.all([App.api('GET', '/api/metrics'), App.api('GET', '/api/evals')]);
-    } catch (e) { $('#mx').innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; return; }
+    } catch (e) { const mx = $('#mx'); if (mx) mx.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; return; }
+    if (!this.el || !$('#mx')) return;                       // left the page while it loaded
     if (!this.evSel || !this.ev.runs.find(r => r.id === this.evSel)) this.evSel = this.ev.runs[0]?.id || null;
     this.evRun = null;
     if (this.evSel) { try { this.evRun = await App.api('GET', `/api/evals/${this.evSel}`); } catch {} }
+    if (!this.el || !$('#mx')) return;
     this.render();
     if (this.ev.running) this.pollEval();
   },
@@ -115,9 +117,9 @@ const MetricsPage = {
     const rb = $('#bench-run', host);
     if (rb) rb.onclick = () => this.startEval();
     const sb = $('#bench-stop', host);
-    if (sb) sb.onclick = async () => { try { await App.api('POST', '/api/evals/stop'); } catch (e) { App.flash(e.message, { bad: true }); } };
+    if (sb) sb.onclick = async () => { try { await App.busy(sb, () => App.api('POST', '/api/evals/stop')); } catch (e) { App.flash(e.message, { bad: true }); } };
     const sel = $('#bench-sel', host);
-    if (sel) sel.onchange = async () => { this.evSel = sel.value; try { this.evRun = await App.api('GET', `/api/evals/${sel.value}`); } catch (e) { App.flash(e.message, { bad: true }); } this.renderBench(); };
+    if (sel) sel.onchange = async () => { this.evSel = sel.value; const b = $('#bench'); b?.classList.add('refreshing'); try { this.evRun = await App.api('GET', `/api/evals/${sel.value}`).finally(() => b?.classList.remove('refreshing')); } catch (e) { App.flash(e.message, { bad: true }); } this.renderBench(); };
     const del = $('#bench-del', host);
     if (del) del.onclick = async () => {
       if (!await App.ask({ title: 'Delete this benchmark run?', okText: 'Delete', danger: true })) return;
@@ -166,7 +168,7 @@ const MetricsPage = {
       if (!ok) return;
     }
     try {
-      const run = await App.api('POST', '/api/evals', { background: !!this.bg && !!ev.notes });
+      const run = await App.busy($('#bench-run'), () => App.api('POST', '/api/evals', { background: !!this.bg && !!ev.notes }));
       this.evSel = run.id; this.evRun = run;
       this.ev.runs = [run, ...this.ev.runs]; this.ev.running = true;
       this.renderBench();
@@ -179,9 +181,9 @@ const MetricsPage = {
     this._evt = setTimeout(async () => {
       if (!this.el || !document.contains(this.el)) return;
       try {
-        const id = this.evRun?.status === 'running' ? this.evRun.id : (await App.api('GET', '/api/evals')).runs.find(r => r.status === 'running')?.id;
+        const id = this.evRun?.status === 'running' ? this.evRun.id : (await App.api('GET', '/api/evals', undefined, { quiet: true })).runs.find(r => r.status === 'running')?.id;
         if (!id) return this.refresh();
-        const r = await App.api('GET', `/api/evals/${id}`);
+        const r = await App.api('GET', `/api/evals/${id}`, undefined, { quiet: true });
         if (this.evSel === id) this.evRun = r;
         if (r.status === 'running') { this.renderBench(); this.pollEval(); }
         else { App.flash(r.status === 'done' ? 'Benchmark finished' : `Benchmark ${r.status}`, { bad: r.status === 'error' }); this.refresh(); }

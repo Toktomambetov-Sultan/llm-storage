@@ -31,7 +31,7 @@ const [good, bad] = process.argv.slice(2);
   const job = await p.textContent('.im-job');
   check('import finishes and shows new memories', job.includes('Finished') && /New memories\s*[1-9]/.test(job));
   await p.click('.im-log a[data-note]');
-  await p.waitForSelector('#viewer.open');
+  await p.waitForSelector('#viewer.open #vdoc .nv-content');       // the drawer opens with a placeholder first
   check('note viewer shows where it came from', (await p.textContent('#vdoc')).includes('claude.ai · “Trip to Porto”'));
   await p.keyboard.press('Escape');
   check('imported chat shows Imported', (await p.textContent('.im-g')).includes('Imported'));
