@@ -27,8 +27,11 @@ Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync
-uv run python -m brain.server        # http://127.0.0.1:4800
+uv run brain serve                   # http://127.0.0.1:4800
 ```
+
+Or install the `brain` command for every folder (editable, so it keeps using this clone's `data/`):
+`uv tool install -e .`
 
 Open http://127.0.0.1:4800 for the app and http://127.0.0.1:4800/how for the animated
 explainer of how the memory works.
@@ -121,14 +124,54 @@ and resume it. If a usage limit is hit, the import pauses and nothing is lost. I
 only reads what was said since. *Forget imported* deletes exactly the notes the importer created.
 Erasing all memory resets the import state too.
 
+## Memory for every Claude Code session
+
+Brain can serve as long-term memory for all your Claude Code sessions: the terminal, VS Code,
+Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook does two things:
+
+- **Recall.** With each prompt, Brain adds the few notes that are close to it in meaning to the
+  session's context, with notes from the same repository first (numbered slot clones count as their
+  repository). Keyword-only matches are left out, and so are notes another note replaced. If nothing
+  fits, nothing is added. Recall is read-only and takes about 0.3 s.
+- **Learning.** When a turn ends, the hook names the session's transcript. Once the session has been
+  quiet for 10 minutes (or it ends), the importer reads only its new turns.
+
+```sh
+uv tool install -e .     # the brain command
+brain serve              # keep it running: the hook needs it
+brain hook install       # adds the hook to ~/.claude/settings.json (keeps your other hooks, saves a backup)
+brain hook status | brain hook uninstall
+brain autostart on       # Windows: start Brain hidden at login
+```
+
+The hook never blocks a session. If Brain isn't running, or anything fails, it adds nothing and
+exits within its timeout. To switch it off, set `BRAIN_HOOK_OFF=1` or create an empty `~/.brain-off`.
+Brain's own `claude -p` calls load no user settings, so they never trigger the hook.
+**Settings → Claude Code sessions** turns recall and learning on or off and sets the quiet time.
+
+From scripts, skills or other agents:
+
+```sh
+brain recall "how do we deploy the api?" [--cwd DIR] [-k 5] [--json]
+brain remember "Staging DB moved to db-2 on 2026-12-20"
+brain learn ~/.claude/projects/<folder>/<session>.jsonl [--now]
+brain status
+```
+
+All of these go through the HTTP API (`BRAIN_URL`, default http://127.0.0.1:4800):
+`GET /api/agent`, `POST /api/agent/recall {query, cwd, k, hook}`,
+`POST /api/agent/learn {transcript, final}` and `POST /api/agent/learn/run`.
+
 ## Layout
 
 ```
 brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude + demo),
             memory (A-MEM write path, recall, sleep), agent (turns), evals (benchmark),
-            importer (past conversations), claude_code (subscription backend), server (FastAPI)
+            importer (past conversations), claude_code (subscription backend), server (FastAPI),
+            bridge (recall and learning for other agents), cli (the brain command),
+            hooks/brain-hook.js (the Claude Code hook)
 web/        index.html (app), how.html (explainer), css/, js/
-tests/      pytest: memory engine, API, backends, benchmark and importer
+tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI
 e2e/        Playwright: edge.js (app edge cases), import.js (Import page), how-shots.js
 data/       created at first run (git-ignored)
 ```

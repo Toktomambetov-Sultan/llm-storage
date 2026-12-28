@@ -1,0 +1,196 @@
+"""The `brain` command: run Brain, and use its memory from scripts, skills and other agents.
+
+  brain serve [--port N]               run the app and API (http://127.0.0.1:4800)
+  brain status                         is it running, how many notes, what the agent bridge is doing
+  brain recall "question" [--cwd DIR] [-k N] [--json]
+                                       notes worth knowing, this folder's project first
+  brain remember "fact"                save a note (linked and merged like any other)
+  brain learn TRANSCRIPT [--now]       queue a Claude Code session to be learned (--now: don't wait)
+  brain hook install|uninstall|status [--settings FILE]
+                                       wire the Claude Code hook into ~/.claude/settings.json
+  brain autostart on|off|status        start Brain hidden when you log in to Windows, so the hook
+                                       always finds it
+
+Every command but `serve` and `hook` talks to the running app at $BRAIN_URL (default
+http://127.0.0.1:4800), so the memory has one owner and nothing reads its files behind its back.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOOK = Path(__file__).resolve().parent / "hooks" / "brain-hook.js"
+HOOK_EVENTS = {"UserPromptSubmit": 5, "Stop": 5, "SessionEnd": 5}     # event -> timeout (s)
+MARK = "brain-hook.js"
+
+
+def base_url() -> str:
+    return os.environ.get("BRAIN_URL", "http://127.0.0.1:4800").rstrip("/")
+
+
+def call(method: str, route: str, body: dict | None = None, timeout: float = 30) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base_url() + route, data=data, method=method,
+                                 headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        raise SystemExit(f"brain: {detail or e}")
+    except (urllib.error.URLError, OSError):
+        raise SystemExit(f"brain: not running at {base_url()} (start it with `brain serve`)")
+
+
+# ---- hook wiring ----
+def settings_path(arg: str | None) -> Path:
+    return Path(arg).expanduser() if arg else Path.home() / ".claude" / "settings.json"
+
+
+def hook_command() -> str:
+    return f'node "{HOOK.as_posix()}"'
+
+
+def _ours(group: dict) -> bool:
+    return any(MARK in str(h.get("command", "")) for h in group.get("hooks") or [])
+
+
+def hook_install(path: Path) -> str:
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".brain-backup"))
+    hooks = data.setdefault("hooks", {})
+    for event, timeout in HOOK_EVENTS.items():
+        groups = [g for g in hooks.get(event) or [] if not _ours(g)]
+        groups.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": timeout}]})
+        hooks[event] = groups
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"Hook installed in {path} for {', '.join(HOOK_EVENTS)}. New sessions pick it up."
+
+
+def hook_uninstall(path: Path) -> str:
+    if not path.exists():
+        return "No settings file: nothing to remove."
+    data = json.loads(path.read_text(encoding="utf-8"))
+    hooks = data.get("hooks") or {}
+    removed = 0
+    for event in list(hooks):
+        keep = [g for g in hooks[event] if not _ours(g)]
+        removed += len(hooks[event]) - len(keep)
+        if keep:
+            hooks[event] = keep
+        else:
+            del hooks[event]
+    if not hooks:
+        data.pop("hooks", None)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"Removed {removed} Brain hook entr{'y' if removed == 1 else 'ies'} from {path}."
+
+
+def hook_status(path: Path) -> str:
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    on = [e for e, gs in (data.get("hooks") or {}).items() if any(_ours(g) for g in gs)]
+    return f"Hook installed for: {', '.join(on)}" if on else "Hook not installed."
+
+
+# ---- start at login (Windows) ----
+def startup_dir() -> Path:
+    env = os.environ.get("BRAIN_STARTUP_DIR")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("APPDATA", Path.home())) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def autostart(action: str) -> str:
+    f = startup_dir() / "brain-memory.vbs"
+    if action == "status":
+        return f"Starts at login ({f})." if f.exists() else "Does not start at login."
+    if action == "off":
+        if f.exists():
+            f.unlink()
+        return "Brain will no longer start at login."
+    if os.name != "nt" and "BRAIN_STARTUP_DIR" not in os.environ:
+        raise SystemExit("brain: autostart is for Windows; elsewhere run `brain serve` from your login items.")
+    exe = shutil.which("brain")
+    cmd = f'""{exe}"" serve' if exe else f'""{sys.executable}"" -m brain.cli serve'
+    # a .vbs runs the command with no console window; Brain's own folder is its working directory
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('Set sh = CreateObject("WScript.Shell")\r\n'
+                 f'sh.CurrentDirectory = "{Path.home()}"\r\n'
+                 f'sh.Run "{cmd}", 0, False\r\n', encoding="utf-8")
+    return f"Brain will start hidden at login ({f})."
+
+
+# ---- commands ----
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="brain", description="Long-term memory for you and your agents.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("serve", help="run the app and API")
+    p.add_argument("--port", type=int)
+    sub.add_parser("status", help="is it running, and what the agent bridge is doing")
+    p = sub.add_parser("recall", help="notes worth knowing about a question")
+    p.add_argument("query")
+    p.add_argument("--cwd", default=os.getcwd())
+    p.add_argument("-k", type=int, default=5)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("remember", help="save a note")
+    p.add_argument("text")
+    p = sub.add_parser("learn", help="queue a Claude Code session transcript to be learned")
+    p.add_argument("transcript", nargs="?")
+    p.add_argument("--now", action="store_true", help="learn what is queued now, without waiting")
+    p = sub.add_parser("hook", help="wire the Claude Code hook")
+    p.add_argument("action", choices=["install", "uninstall", "status"])
+    p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
+    p = sub.add_parser("autostart", help="start Brain when you log in (Windows)")
+    p.add_argument("action", choices=["on", "off", "status"])
+    a = ap.parse_args(argv)
+
+    if a.cmd == "serve":
+        if a.port:
+            os.environ["BRAIN_PORT"] = str(a.port)
+        from .server import main as serve
+        serve()
+    elif a.cmd == "status":
+        r = call("GET", "/api/agent", timeout=5)
+        print(f"Running at {base_url()}: {r['notes']} notes, engine {r['mode']}.")
+        print(f"Agents: recall {'on' if r['recall'] else 'off'}, learning {'on' if r['learn'] else 'off'} "
+              f"(after {r['idle_min']:g} min quiet), {r['pending']} session(s) waiting, "
+              f"{r['learned_sessions']} learned, {r['recalls']} recalls since start.")
+    elif a.cmd == "recall":
+        r = call("POST", "/api/agent/recall", {"query": a.query, "cwd": a.cwd, "k": a.k})
+        if a.json:
+            print(json.dumps(r, indent=2, ensure_ascii=False))
+        else:
+            print(r["context"] or "Nothing relevant in memory.")
+    elif a.cmd == "remember":
+        r = call("POST", "/api/memory/notes", {"content": a.text}, timeout=180)
+        for e in r.get("events") or []:
+            print(f"{e.get('type', 'note')}: {e.get('title') or e.get('id', '')}")
+    elif a.cmd == "learn":
+        if a.transcript:
+            r = call("POST", "/api/agent/learn", {"transcript": str(Path(a.transcript).resolve()), "final": a.now})
+            print(f"Queued ({r['queued']} waiting)." + ("" if r["learn"] else " Learning is off in Brain's settings."))
+        if a.now or not a.transcript:
+            r = call("POST", "/api/agent/learn/run")
+            print("Learning started: see the Import page." if r["started"] else "Nothing to learn right now.")
+    elif a.cmd == "hook":
+        if not HOOK.exists():
+            raise SystemExit(f"brain: hook script missing at {HOOK}")
+        path = settings_path(a.settings)
+        print({"install": hook_install, "uninstall": hook_uninstall, "status": hook_status}[a.action](path))
+    elif a.cmd == "autostart":
+        print(autostart(a.action))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

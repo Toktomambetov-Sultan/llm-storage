@@ -22,12 +22,13 @@ from . import notes as N
 from .evals import Evals, calls_estimate
 from .importer import UPLOAD_MAX, Importer
 from .agent import Agent
+from .bridge import Bridge
 from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
 from .store import Store
 
-WEB = config.ROOT / "web"
+WEB = config.WEB_DIR
 MAX_MESSAGE = 32000
 STARTED = time.time()
 
@@ -50,6 +51,7 @@ def init_state(load_model: bool = True) -> None:
     S.agent = Agent(S.store, S.memory)
     S.evals = Evals(S.embedder, S.agent.llm)
     S.importer = Importer(S.memory, S.store, S.agent.llm)
+    S.bridge = Bridge(S.memory, S.importer)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -59,7 +61,9 @@ def init_state(load_model: bool = True) -> None:
 async def lifespan(app: FastAPI):
     if not hasattr(S, "store"):
         init_state(load_model=os.environ.get("BRAIN_NO_MODEL") != "1")
+    S.bridge.start()
     yield
+    S.bridge.stop()
     for cid in list(S.agent.turns):
         S.agent.stop(cid)
     S.evals.stop()
@@ -496,6 +500,52 @@ def import_remove_upload(name: str):
 
 # ---------------- metrics ----------------
 # ---------------- benchmark ----------------
+# ---------------- other agents (the Claude Code hook, the brain CLI) ----------------
+class RecallIn(BaseModel):
+    query: str
+    cwd: str = ""
+    k: int = 5
+    min_score: float | None = None
+    hook: bool = False                 # from the hook: honours the "agent_recall" switch
+
+
+@app.get("/api/agent")
+def agent_status():
+    return {"ok": True, "notes": S.store.note_count(), "mode": S.agent.mode(), **S.bridge.status()}
+
+
+@app.post("/api/agent/recall")
+def agent_recall(body: RecallIn):
+    if body.hook and not config.load_settings().agent_recall:
+        return {"project": "", "notes": [], "context": "", "off": True}
+    t0 = time.perf_counter()
+    kw = {} if body.min_score is None else {"min_score": body.min_score}
+    out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, **kw)
+    out["ms"] = int((time.perf_counter() - t0) * 1000)
+    return out
+
+
+class LearnIn(BaseModel):
+    transcript: str
+    final: bool = False                # the session ended: learn it without waiting
+    session: str = ""
+
+
+@app.post("/api/agent/learn")
+def agent_learn(body: LearnIn):
+    try:
+        return S.bridge.queue(body.transcript, body.final, body.session)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/agent/learn/run")
+async def agent_learn_run():
+    """Learn every queued session that is due now (the background loop does this every 30 s)."""
+    job = S.bridge.tick()
+    return {"started": bool(job), "job": job, **S.bridge.status()}
+
+
 @app.get("/api/evals")
 def list_evals():
     return {"runs": S.evals.list(), "running": S.evals.running(), "estimate": calls_estimate(), "mode": S.agent.mode(),

@@ -408,6 +408,12 @@ const App = {
         ${rng('s-hl', 'Forgetting half-life (days)', 1, 365, 1, Math.round(s.half_life_days), 'An unused memory loses half its strength in this time. Important notes fade slower.')}
         <label class="check-row"><input type="checkbox" id="s-evo" ${s.evolution ? 'checked' : ''}><span>Memory evolution<br><small class="meta">A new note may update the context and tags of notes it links to (A-MEM).</small></span></label>
       </div>
+      <div class="set-sec"><h4>Claude Code sessions</h4>
+        <p class="meta">With the hook installed (<code>brain hook install</code>), every Claude Code session on this computer can use this memory.</p>
+        <label class="check-row"><input type="checkbox" id="s-arecall" ${s.agent_recall ? 'checked' : ''}><span>Recall into sessions<br><small class="meta">Each prompt gets the few notes close to it in meaning, from the same repository first.</small></span></label>
+        <label class="check-row"><input type="checkbox" id="s-alearn" ${s.agent_learn ? 'checked' : ''}><span>Learn from sessions<br><small class="meta">New turns of a session are read once it goes quiet. Uses the memory model.</small></span></label>
+        ${rng('s-aidle', 'Learn after quiet for (minutes)', 0, 120, 1, Math.round(s.agent_idle_min), 'A session is learned once per burst of work, not after every message.')}
+      </div>
     </div>`;
     App.openViewer({
       title: 'Settings', key: 'settings', html, onMount: root => {
@@ -418,7 +424,7 @@ const App = {
           catch (e) { App.flash(e.message, { bad: true }); }
         };
         const deb = (patch) => { clearTimeout(timer); timer = setTimeout(() => save(patch()), 300); };
-        const ranges = { 's-short': 'short_term_messages', 's-k': 'recall_k', 's-hops': 'hops', 's-link': 'link_k', 's-hl': 'half_life_days' };
+        const ranges = { 's-short': 'short_term_messages', 's-k': 'recall_k', 's-hops': 'hops', 's-link': 'link_k', 's-hl': 'half_life_days', 's-aidle': 'agent_idle_min' };
         Object.entries(ranges).forEach(([id, key]) => {
           const el = $('#' + id, root);
           el.oninput = () => { el.nextElementSibling.textContent = el.value; deb(() => ({ [key]: Number(el.value) })); };
@@ -427,6 +433,8 @@ const App = {
         $('#s-memory', root).onchange = e => save({ memory_model: e.target.value });
         $('#s-effort', root).onchange = e => save({ effort: e.target.value });
         $('#s-evo', root).onchange = e => save({ evolution: e.target.checked });
+        $('#s-arecall', root).onchange = e => save({ agent_recall: e.target.checked });
+        $('#s-alearn', root).onchange = e => save({ agent_learn: e.target.checked });
         $('#s-backend', root).onchange = async e => { await save({ backend: e.target.value, force_demo: false }); await App.poll(); App.openSettingsAgain(); };
         const keyIn = $('#s-key', root);
         const saveKey = async () => {

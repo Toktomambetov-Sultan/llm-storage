@@ -13,7 +13,11 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("BRAIN_DATA", ROOT / "data")).resolve()
+# Run from a clone (or an editable install): data/ and web/ sit next to brain/. Installed as a package:
+# the web app ships inside it and the data goes to ~/.brain.
+IN_CLONE = (ROOT / "pyproject.toml").exists() and (ROOT / "web").is_dir()
+WEB_DIR = ROOT / "web" if IN_CLONE else Path(__file__).resolve().parent / "web"
+DATA_DIR = Path(os.environ.get("BRAIN_DATA", ROOT / "data" if IN_CLONE else Path.home() / ".brain")).resolve()
 NOTES_DIR = DATA_DIR / "memory" / "notes"
 DB_PATH = DATA_DIR / "brain.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
@@ -57,6 +61,9 @@ class Settings:
     half_life_days: float = 30.0      # forgetting curve: strength halves without use
     force_demo: bool = False          # use the offline engine even with a key
     backend: str = "auto"             # auto | subscription (Claude Code login) | api (API key) | demo
+    agent_recall: bool = True         # Claude Code sessions (the hook) get relevant notes with each prompt
+    agent_learn: bool = True          # ...and their conversations are learned once they go quiet
+    agent_idle_min: float = 10.0      # minutes a session must be quiet before it is learned
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
@@ -84,6 +91,12 @@ class Settings:
         self.force_demo = bool(self.force_demo)
         if self.backend not in BACKENDS:
             self.backend = "auto"
+        self.agent_recall = bool(self.agent_recall)
+        self.agent_learn = bool(self.agent_learn)
+        try:
+            self.agent_idle_min = float(min(max(float(self.agent_idle_min), 0.0), 1440.0))
+        except (TypeError, ValueError):
+            self.agent_idle_min = 10.0
         return self
 
 
