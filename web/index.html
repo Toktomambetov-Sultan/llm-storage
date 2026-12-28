@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Brain · memory chat</title>
+<link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
+<script src="/ui/js/theme.js"></script>
+<link rel="stylesheet" href="/ui/css/app.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <button class="icon-btn" id="menu-btn" aria-label="Open menu"><i data-icon="menu"></i></button>
+    <b id="top-title">Brain</b>
+    <button class="icon-btn" id="top-new" title="New chat" aria-label="New chat"><i data-icon="plus"></i></button>
+  </header>
+  <aside class="side" id="side">
+    <div class="brand"><img class="logo" src="/ui/favicon.svg" alt=""><b>Brain</b><button class="mode-badge" id="mode" hidden></button></div>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="#/chat" data-page="chat"><i data-icon="chat"></i><span>Chat</span></a>
+      <a href="#/memory" data-page="memory"><i data-icon="notes"></i><span>Memory</span><em id="n-notes"></em></a>
+      <a href="#/graph" data-page="graph"><i data-icon="graph"></i><span>Knowledge graph</span></a>
+      <a href="#/import" data-page="import"><i data-icon="download"></i><span>Import</span></a>
+      <a href="#/metrics" data-page="metrics"><i data-icon="chart"></i><span>Metrics</span></a>
+      <a href="/how" data-page="how" target="_blank" rel="noopener"><i data-icon="play"></i><span>How it works</span></a>
+    </nav>
+    <div class="side-sec">
+      <div class="side-h"><span>Chats</span><button class="icon-btn" id="newchat" title="New chat (Ctrl+Alt+N)" aria-label="New chat"><i data-icon="plus"></i></button></div>
+      <div class="side-search"><i data-icon="search"></i><input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off"></div>
+      <div id="side-chats" class="side-list" role="list"></div>
+    </div>
+    <div class="side-foot">
+      <div class="side-row">
+        <span id="status-line" class="meta"></span>
+        <button class="icon-btn" id="settings" title="Settings" aria-label="Settings"><i data-icon="gear"></i></button>
+      </div>
+    </div>
+  </aside>
+  <main id="page"></main>
+</div>
+<div id="flash" role="status" aria-live="polite"></div>
+<aside id="viewer" aria-hidden="true"><div class="vbar"><button class="icon-btn" id="vback" title="Back" aria-label="Back" hidden><i data-icon="chev" style="transform:rotate(180deg)"></i></button><b id="vtitle"></b><span id="vactions" class="row"></span><button class="icon-btn" id="vclose" title="Close (Esc)" aria-label="Close"><i data-icon="x"></i></button></div><div id="vdoc"></div></aside>
+<div id="scrim"></div>
+<dialog id="dlg"><form method="dialog"><h3 id="dtitle"></h3><p id="dtext"></p><div id="dbody"></div><div class="row end"><button value="cancel" formnovalidate id="dcancel">Cancel</button><button value="ok" class="primary" id="dok">OK</button></div></form></dialog>
+<script src="/ui/js/icons.js"></script>
+<script src="/ui/js/md.js"></script>
+<script src="/ui/js/app.js"></script>
+<script src="/ui/js/chat.js"></script>
+<script src="/ui/js/memory.js"></script>
+<script src="/ui/js/graph.js"></script>
+<script src="/ui/js/metrics.js"></script>
+<script src="/ui/js/import.js"></script>
+<script>App.start();</script>
+</body>
+</html>

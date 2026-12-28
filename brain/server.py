@@ -1,0 +1,597 @@
+"""HTTP API and the web app.
+
+  uv run python -m brain.server            # http://127.0.0.1:4800
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config
+from . import notes as N
+from .evals import Evals, calls_estimate
+from .importer import UPLOAD_MAX, Importer
+from .agent import Agent
+from .embed import Embedder
+from .llm import LLMError
+from .memory import MemorySystem
+from .store import Store
+
+WEB = config.ROOT / "web"
+MAX_MESSAGE = 32000
+STARTED = time.time()
+
+
+class State:
+    store: Store
+    embedder: Embedder
+    memory: MemorySystem
+    agent: Agent
+
+
+S = State()
+
+
+def init_state(load_model: bool = True) -> None:
+    config.ensure_dirs()
+    S.store = Store(config.DB_PATH)
+    S.embedder = Embedder(load_model=load_model)
+    S.memory = MemorySystem(S.store, S.embedder, config.NOTES_DIR)
+    S.agent = Agent(S.store, S.memory)
+    S.evals = Evals(S.embedder, S.agent.llm)
+    S.importer = Importer(S.memory, S.store, S.agent.llm)
+    S.memory.sync()
+    # once the real embedding model is ready, re-embed every note with it
+    S.embedder.on_ready(lambda: S.memory.reembed_missing())
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not hasattr(S, "store"):
+        init_state(load_model=os.environ.get("BRAIN_NO_MODEL") != "1")
+    yield
+    for cid in list(S.agent.turns):
+        S.agent.stop(cid)
+    S.evals.stop()
+    S.importer.stop()
+
+
+app = FastAPI(title="Brain memory", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def no_cache(request: Request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith(("/api", "/ui")) or request.url.path in ("/", "/how"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def chat_or_404(cid: str) -> dict:
+    c = S.store.get_chat(cid)
+    if not c:
+        raise HTTPException(404, "Chat not found")
+    return c
+
+
+def note_or_404(nid: str):
+    if not N.ID_RE.match(nid):
+        raise HTTPException(404, "Note not found")
+    n = S.store.get_note(nid)
+    if not n:
+        raise HTTPException(404, "Note not found")
+    return n
+
+
+# ---------------- status & settings ----------------
+@app.get("/api/status")
+def status():
+    s = config.load_settings()
+    return {
+        "mode": S.agent.mode(), "has_key": bool(config.api_key()), "key_source": config.key_source(),
+        "backend": s.backend, "subscription": S.agent.sub.refresh().to_dict(),
+        "force_demo": s.force_demo, "embedder": S.embedder.name, "embedder_status": S.embedder.status,
+        "notes": S.store.note_count(), "chats": len(S.store.list_chats()), "running": S.agent.running_chats(),
+        "answer_model": s.answer_model, "memory_model": s.memory_model, "notes_dir": str(config.NOTES_DIR),
+        "uptime": int(time.time() - STARTED),
+    }
+
+
+@app.get("/api/settings")
+def get_settings():
+    s = config.load_settings()
+    return {"settings": asdict(s), "has_key": bool(config.api_key()), "key_source": config.key_source(),
+            "mode": S.agent.mode(), "subscription": S.agent.sub.refresh().to_dict(), "backends": config.BACKENDS,
+            "answer_models": config.ANSWER_MODELS, "memory_models": config.MEMORY_MODELS, "efforts": config.EFFORTS}
+
+
+class SettingsIn(BaseModel):
+    settings: dict | None = None
+    api_key: str | None = None        # "" removes the saved key
+
+
+@app.put("/api/settings")
+def put_settings(body: SettingsIn):
+    s = config.load_settings()
+    if body.settings is not None:
+        merged = {**asdict(s), **body.settings}
+        s = config.save_settings(config.Settings.from_dict(merged))
+    if body.api_key is not None:
+        k = body.api_key.strip()
+        if k and (not k.startswith("sk-ant-") or len(k) < 20 or any(c.isspace() for c in k)):
+            raise HTTPException(400, "That doesn't look like an Anthropic API key (it starts with sk-ant-).")
+        config.save_api_key(k)
+    return get_settings()
+
+
+# ---------------- chats ----------------
+class ChatIn(BaseModel):
+    title: str | None = None
+    memory_on: bool | None = None
+    pinned: bool | None = None
+    model: str | None = None
+
+
+@app.get("/api/chats")
+def list_chats():
+    running = S.agent.running_chats()
+    out = S.store.list_chats()
+    for c in out:
+        c["running"] = running.get(c["id"], "")
+    return out
+
+
+@app.post("/api/chats")
+def create_chat(body: ChatIn | None = None):
+    body = body or ChatIn()
+    title = (body.title or "New chat").strip()[:120] or "New chat"
+    if body.model and body.model not in {m["id"] for m in config.ANSWER_MODELS}:
+        raise HTTPException(400, "Unknown model.")
+    c = S.store.create_chat(title, True if body.memory_on is None else body.memory_on)
+    extra = {k: v for k, v in (("model", body.model), ("pinned", body.pinned)) if v}
+    return S.store.update_chat(c["id"], **extra) if extra else c
+
+
+@app.get("/api/chats/{cid}")
+def get_chat(cid: str):
+    c = chat_or_404(cid)
+    c["running"] = S.agent.running_chats().get(cid, "")
+    return {"chat": c, "messages": S.store.messages(cid)}
+
+
+@app.patch("/api/chats/{cid}")
+def patch_chat(cid: str, body: ChatIn):
+    chat_or_404(cid)
+    kw = body.model_dump(exclude_none=True)
+    if "title" in kw:
+        kw["title"] = kw["title"].strip()[:120]
+        if not kw["title"]:
+            raise HTTPException(400, "The title can't be empty.")
+    if "model" in kw and kw["model"] and kw["model"] not in {m["id"] for m in config.ANSWER_MODELS}:
+        raise HTTPException(400, "Unknown model.")
+    return S.store.update_chat(cid, **kw)
+
+
+@app.delete("/api/chats/{cid}")
+def delete_chat(cid: str):
+    chat_or_404(cid)
+    S.agent.forget_chat(cid)
+    S.store.delete_chat(cid)
+    return {"ok": True}
+
+
+@app.get("/api/chats/{cid}/export")
+def export_chat(cid: str):
+    c = chat_or_404(cid)
+    lines = [f"# {c['title']}", ""]
+    for m in S.store.messages(cid):
+        who = "You" if m["role"] == "user" else "Assistant"
+        lines += [f"**{who}** · {time.strftime('%Y-%m-%d %H:%M', time.localtime(m['created']))}", "", m["content"], ""]
+    return PlainTextResponse("\n".join(lines), media_type="text/markdown; charset=utf-8")
+
+
+class SendIn(BaseModel):
+    text: str = ""
+    edit_of: str | None = None       # resend from this user message, with new text
+    regenerate: bool = False         # answer the last user message again
+
+
+def sse(ev: dict) -> str:
+    return f"data: {json.dumps(ev, default=str)}\n\n"
+
+
+async def stream_queue(request: Request, cid: str, q: asyncio.Queue):
+    try:
+        yield sse({"type": "hello", "chat_id": cid})
+        while True:
+            try:
+                ev = await asyncio.wait_for(q.get(), timeout=15)
+            except asyncio.TimeoutError:
+                if await request.is_disconnected():
+                    break
+                yield ": ping\n\n"
+                continue
+            if ev is None:
+                break
+            yield sse(ev)
+            if ev.get("type") == "end":
+                break
+    finally:
+        S.agent.unsubscribe(cid, q)
+
+
+@app.post("/api/chats/{cid}/send")
+async def send(cid: str, body: SendIn, request: Request):
+    chat_or_404(cid)
+    if S.agent.busy(cid):
+        raise HTTPException(409, "This chat is still answering. Stop it or wait.")
+    text = body.text
+    msgs = S.store.messages(cid)
+    if body.regenerate:
+        users = [m for m in msgs if m["role"] == "user"]
+        if not users:
+            raise HTTPException(400, "Nothing to regenerate.")
+        last = users[-1]
+        text = last["content"]
+        S.store.delete_messages_from(cid, last["id"])
+    elif body.edit_of:
+        m = S.store.get_message(body.edit_of)
+        if not m or m["chat_id"] != cid or m["role"] != "user":
+            raise HTTPException(404, "Message not found")
+        S.store.delete_messages_from(cid, m["id"])
+    if not text.strip():
+        raise HTTPException(400, "The message is empty.")
+    if len(text) > MAX_MESSAGE:
+        raise HTTPException(413, f"The message is too long ({len(text):,} characters; the limit is {MAX_MESSAGE:,}).")
+    try:
+        S.agent.start(cid, text)
+    except RuntimeError:
+        raise HTTPException(409, "This chat is still answering. Stop it or wait.")
+    q = S.agent.subscribe(cid)
+    return StreamingResponse(stream_queue(request, cid, q), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/chats/{cid}/stream")
+async def resubscribe(cid: str, request: Request):
+    chat_or_404(cid)
+    q = S.agent.subscribe(cid)
+    if q is None:
+        q = asyncio.Queue()
+        q.put_nowait({"type": "end", "chat_id": cid, "idle": True})
+    return StreamingResponse(stream_queue(request, cid, q), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/chats/{cid}/stop")
+def stop(cid: str):
+    chat_or_404(cid)
+    return {"stopped": S.agent.stop(cid)}
+
+
+@app.delete("/api/chats/{cid}/messages/{mid}")
+def delete_message(cid: str, mid: str):
+    chat_or_404(cid)
+    if S.agent.busy(cid):
+        raise HTTPException(409, "Wait for the answer to finish.")
+    n = S.store.delete_messages_from(cid, mid)
+    if not n:
+        raise HTTPException(404, "Message not found")
+    return {"deleted": n}
+
+
+# ---------------- memory ----------------
+@app.get("/api/memory/notes")
+def list_notes(q: str = "", kind: str = "", sort: str = "recent", include_superseded: bool = True):
+    s = config.load_settings()
+    notes = S.store.all_notes()
+    if q.strip():
+        ids = {i for i, _ in S.store.fts(q, 500)}
+        ql = q.lower()
+        notes = [n for n in notes if n.id in ids or ql in n.content.lower() or ql in n.title.lower()
+                 or any(ql in t.lower() for t in n.tags)]
+    if kind in N.KINDS:
+        notes = [n for n in notes if n.kind == kind]
+    if not include_superseded:
+        notes = [n for n in notes if not n.superseded_by]
+    views = [S.memory.note_view(n, s.half_life_days) for n in notes]
+    key = {"recent": lambda v: v["created"], "strength": lambda v: v["effective_strength"],
+           "accessed": lambda v: v["last_accessed"], "links": lambda v: len(v["links"]),
+           "title": lambda v: v["title"].lower()}.get(sort, lambda v: v["created"])
+    views.sort(key=key, reverse=sort != "title")
+    return {"notes": views, "total": S.store.note_count()}
+
+
+@app.get("/api/memory/notes/{nid}")
+def get_note(nid: str):
+    s = config.load_settings()
+    n = note_or_404(nid)
+    v = S.memory.note_view(n, s.half_life_days)
+    titles = {r["id"]: r["title"] for r in S.store.q("SELECT id, title FROM notes")}
+    v["links"] = [{**l, "title": titles.get(l["id"], "(deleted)")} for l in v["links"]]
+    back = S.store.q("SELECT src, why FROM links WHERE dst=?", (nid,))
+    mine = {l["id"] for l in v["links"]}
+    v["backlinks"] = [{"id": r["src"], "why": r["why"], "title": titles.get(r["src"], "")} for r in back if r["src"] not in mine]
+    try:
+        v["markdown"] = N.note_path(config.NOTES_DIR, nid).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        v["markdown"] = N.to_markdown(n)
+    return v
+
+
+class NoteIn(BaseModel):
+    content: str | None = None
+    title: str | None = None
+    kind: str | None = None
+    tags: list[str] | None = None
+    keywords: list[str] | None = None
+    context: str | None = None
+
+
+@app.post("/api/memory/notes")
+async def add_note(body: NoteIn):
+    text = (body.content or "").strip()
+    if not text:
+        raise HTTPException(400, "The note is empty.")
+    if len(text) > 8000:
+        raise HTTPException(413, "A note can be at most 8,000 characters.")
+    s = config.load_settings()
+    try:
+        events, _ = await S.memory.add_manual(S.agent.llm(), text, s.memory_model, s.link_k, s.evolution, body.kind)
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+    return {"events": events}
+
+
+@app.patch("/api/memory/notes/{nid}")
+def edit_note(nid: str, body: NoteIn):
+    n = note_or_404(nid)
+    if body.content is not None:
+        if not body.content.strip():
+            raise HTTPException(400, "The note can't be empty.")
+        n.history.append({"at": N.now_iso(), "what": "edited by hand"})
+        n.content = body.content.strip()[:8000]
+    if body.title is not None:
+        n.title = body.title.strip()[:120] or n.title
+    if body.kind is not None:
+        if body.kind not in N.KINDS:
+            raise HTTPException(400, "Unknown kind.")
+        n.kind = body.kind
+    if body.tags is not None:
+        n.tags = [t.strip()[:40] for t in body.tags if t.strip()][:8]
+    if body.keywords is not None:
+        n.keywords = [t.strip()[:40] for t in body.keywords if t.strip()][:12]
+    if body.context is not None:
+        n.context = body.context.strip()[:500]
+    S.memory.save(n)
+    return get_note(nid)
+
+
+@app.delete("/api/memory/notes/{nid}")
+def delete_note(nid: str):
+    note_or_404(nid)
+    S.memory.delete(nid)
+    return {"ok": True}
+
+
+@app.get("/api/memory/graph")
+def graph():
+    return S.memory.graph(config.load_settings().half_life_days)
+
+
+class SearchIn(BaseModel):
+    q: str
+
+
+@app.post("/api/memory/search")
+def search(body: SearchIn):
+    s = config.load_settings()
+    t0 = time.perf_counter()
+    res = S.memory.recall(body.q[:2000], s.recall_k, s.hops, s.half_life_days, reinforce=False)
+    return {"items": [r.to_dict() for r in res], "ms": int((time.perf_counter() - t0) * 1000)}
+
+
+@app.post("/api/memory/consolidate")
+def consolidate():
+    try:
+        return S.memory.consolidate(config.load_settings().half_life_days)
+    except OSError as e:
+        raise HTTPException(503, f"Sleep stopped: a note file couldn't be written ({e.strerror or e}). "
+                                 "Something may have it open; try again in a moment.") from None
+
+
+@app.post("/api/memory/reindex")
+def reindex():
+    return S.memory.reindex()
+
+
+@app.post("/api/memory/reset")
+def reset_memory():
+    if S.agent.running_chats():
+        raise HTTPException(409, "A chat is still running. Wait for it to finish.")
+    if S.importer.running():
+        raise HTTPException(409, "An import is running. Stop it first.")
+    S.memory.reset()
+    S.importer.state = {"conversations": {}}      # nothing imported is left, so all of it can come back
+    S.importer._save_state()
+    return {"ok": True}
+
+
+# ---------------- import past conversations ----------------
+class ImportIn(BaseModel):
+    keys: list[str] | None = None       # conversations to import; None = everything not yet imported
+
+
+@app.get("/api/import")
+async def import_status():
+    src = await asyncio.to_thread(S.importer.sources)
+    return {"sources": src, "job": S.importer.status(), "running": S.importer.running(), "mode": S.agent.mode()}
+
+
+@app.post("/api/import/estimate")
+async def import_estimate(body: ImportIn):
+    plan = await asyncio.to_thread(S.importer.plan, body.keys)
+    return S.importer.estimate(plan)
+
+
+@app.post("/api/import/start")
+async def import_start(body: ImportIn):
+    if S.importer.running():
+        raise HTTPException(409, "An import is already running.")
+    await asyncio.to_thread(S.importer.scan)      # warm the cache off the event loop
+    return S.importer.start(body.keys)
+
+
+@app.post("/api/import/stop")
+def import_stop():
+    return {"stopped": S.importer.stop()}
+
+
+@app.post("/api/import/forget")
+def import_forget(body: ImportIn):
+    try:
+        return S.importer.forget(body.keys)
+    except RuntimeError:
+        raise HTTPException(409, "Stop the import first.") from None
+
+
+@app.post("/api/import/upload")
+async def import_upload(request: Request, name: str = "export.zip"):
+    S.importer.dir.mkdir(parents=True, exist_ok=True)
+    tmp = S.importer.dir / f"upload-{os.getpid()}-{time.time_ns()}.part"
+    size = 0
+    try:
+        with tmp.open("wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > UPLOAD_MAX:
+                    raise HTTPException(413, "That file is too big (over 512 MB).")
+                f.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "The file is empty.")
+        try:
+            return await asyncio.to_thread(S.importer.add_upload, name, tmp)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@app.delete("/api/import/uploads/{name}")
+def import_remove_upload(name: str):
+    if not S.importer.remove_upload(name):
+        raise HTTPException(404, "No such upload.")
+    return {"ok": True}
+
+
+# ---------------- metrics ----------------
+# ---------------- benchmark ----------------
+@app.get("/api/evals")
+def list_evals():
+    return {"runs": S.evals.list(), "running": S.evals.running(), "estimate": calls_estimate(), "mode": S.agent.mode(),
+            "notes": S.store.note_count()}
+
+
+class EvalIn(BaseModel):
+    background: bool = False      # run among a copy of the user's real memories
+
+
+@app.post("/api/evals")
+async def start_eval(body: EvalIn | None = None):
+    if S.evals.running():
+        raise HTTPException(409, "A benchmark is already running.")
+    return S.evals.start(background=bool(body and body.background))
+
+
+@app.post("/api/evals/stop")
+def stop_eval():
+    return {"ok": S.evals.stop()}
+
+
+@app.get("/api/evals/{rid}")
+def get_eval(rid: str):
+    d = S.evals.get(rid)
+    if not d:
+        raise HTTPException(404, "No such benchmark run.")
+    return d
+
+
+@app.delete("/api/evals/{rid}")
+def delete_eval(rid: str):
+    if S.evals.get(rid) is None:
+        raise HTTPException(404, "No such benchmark run.")
+    if not S.evals.delete(rid):
+        raise HTTPException(409, "Stop the run before deleting it.")
+    return {"ok": True}
+
+
+@app.get("/api/metrics")
+def metrics():
+    turns = S.store.turns(1000)
+
+    def agg(rows):
+        n = len(rows)
+        if not n:
+            return {"turns": 0}
+        avg = lambda k: sum((r[k] or 0) for r in rows) / n  # noqa: E731
+        firsts = [r["first_token_ms"] for r in rows if r["first_token_ms"]]
+        return {"turns": n, "avg_latency_ms": avg("latency_ms"),
+                "avg_first_token_ms": sum(firsts) / len(firsts) if firsts else None,
+                "avg_context_tokens": avg("context_tokens"), "avg_full_history_tokens": avg("full_history_tokens"),
+                "avg_input_tokens": avg("input_tokens"), "avg_output_tokens": avg("output_tokens"),
+                "avg_recalled": avg("recalled"), "notes_written": sum(r["notes_written"] or 0 for r in rows),
+                "memory_tokens": sum((r["memory_input_tokens"] or 0) + (r["memory_output_tokens"] or 0) for r in rows),
+                "cost": sum(r["cost"] or 0 for r in rows), "errors": sum(1 for r in rows if r["error"]),
+                "stopped": sum(r["stopped"] or 0 for r in rows), "avg_recall_ms": avg("recall_ms"),
+                "avg_memorize_ms": avg("memorize_ms")}
+
+    return {"all": agg(turns), "memory_on": agg([t for t in turns if t["memory_on"]]),
+            "memory_off": agg([t for t in turns if not t["memory_on"]]), "turns": turns[:200],
+            "notes": S.store.note_count(), "links": len(S.store.all_links()) // 2}
+
+
+@app.delete("/api/metrics")
+def clear_metrics():
+    S.store.clear_turns()
+    return {"ok": True}
+
+
+# ---------------- web ----------------
+@app.get("/")
+def index():
+    return FileResponse(WEB / "index.html")
+
+
+@app.get("/how")
+def how():
+    return FileResponse(WEB / "how.html")
+
+
+app.mount("/ui", StaticFiles(directory=WEB), name="ui")
+
+
+@app.exception_handler(404)
+async def not_found(request: Request, exc):
+    detail = getattr(exc, "detail", "Not found")
+    return JSONResponse({"detail": detail}, status_code=404)
+
+
+def main():
+    import uvicorn
+
+    port = int(os.environ.get("BRAIN_PORT", "4800"))
+    uvicorn.run("brain.server:app", host="127.0.0.1", port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

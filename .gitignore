@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# App data (notes, index, chats, saved API key)
+data/
+.pytest_cache/
+e2e/node_modules/
+e2e/shots/
+data-server.log

@@ -1,0 +1,9 @@
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_real_claude_code(monkeypatch, tmp_path_factory):
+    """Tests never use the developer's own Claude Code login (that would spend their subscription)
+    and never read their real Claude Code transcripts."""
+    monkeypatch.setenv("BRAIN_CLAUDE_BIN", "__no_claude_code_in_tests__")
+    monkeypatch.setenv("BRAIN_CLAUDE_PROJECTS", str(tmp_path_factory.mktemp("no-projects") / "none"))

@@ -1,0 +1,6 @@
+{
+  "name": "brain-e2e",
+  "private": true,
+  "scripts": { "edge": "node edge.js", "how": "node how-shots.js" },
+  "devDependencies": { "playwright": "1.66.1" }
+}
