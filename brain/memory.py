@@ -29,6 +29,7 @@ from . import notes as N
 from .embed import Embedder
 from .llm import LinkDecision, NoteDraft, Usage
 from .notes import Note
+from .redact import redact, scrub
 from .store import Store
 
 
@@ -149,6 +150,8 @@ class MemorySystem:
     def save(self, n: Note, vec: np.ndarray | None = None, reembed: bool = True) -> None:
         """reembed=False: only fields the vector doesn't read changed (review state); keep the vector."""
         n.updated = N.now_iso()
+        if scrub(n):                      # every way of saving a note comes through here
+            vec, reembed = None, True     # the vector was made from the text with the secret
         N.write_note(self.notes_dir, n)
         if vec is not None and vec.shape[0] != self.embedder.dim:
             vec = None                    # made by the stand-in embedder before the model was ready
@@ -307,6 +310,7 @@ class MemorySystem:
             for l in n.links:
                 if l.id in ids:
                     l.weight = min(3.0, l.weight + 0.1)
+            scrub(n)
             N.write_note(self.notes_dir, n)
             self.store.upsert_note(n, None, self.embedder.name)   # keeps the stored vector
 
@@ -316,7 +320,7 @@ class MemorySystem:
         """Write the exchange into long-term memory. Returns events for the UI, and token usage."""
         events: list[dict] = []
         usage = Usage()
-        drafts, u = await llm.extract_notes(user, assistant, known, model)
+        drafts, u = await llm.extract_notes(redact(user), redact(assistant), known, model)
         usage.add(u)
         for d in drafts:
             if not d.content.strip():
@@ -358,6 +362,10 @@ class MemorySystem:
                     created: str | None = None, origin: dict | None = None) -> list[dict]:
         """Carry out a link decision for a new note: add it (with links), merge, supersede or skip."""
         events: list[dict] = []
+        if scrub(d):
+            vec = self.embedder.embed_one(self._embed_text(d))
+        if decision:
+            decision.merged_content = redact(decision.merged_content)
         # read the candidates again: a decision applied just before may have changed or removed one,
         # and saving an old copy would undo it
         cands = [(fresh, s) for c, s in cands if (fresh := self.store.get_note(c.id))]
@@ -440,6 +448,7 @@ class MemorySystem:
                          origin: dict | None = None):
         """A note typed in by hand (or saved by an agent: origin says which): same construction,
         linking and evolution as any other."""
+        text = redact(text)
         drafts, usage = await llm.extract_notes(text, "", [], model)
         if not drafts:
             from .llm import demo_keywords, demo_tags

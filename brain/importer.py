@@ -34,6 +34,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from . import config
+from .redact import SECRETS, redact  # noqa: F401 - repos reads SECRETS from here
 from .llm import Evolution, Extraction, LinkChoice, LinkDecision, LLMError, NoteDraft, Usage, _fmt_note
 from .notes import Note
 
@@ -48,30 +49,6 @@ APPS = {"claude-code": "Claude Code", "claude.ai": "claude.ai"}
 
 def projects_root() -> Path:
     return Path(os.environ.get("BRAIN_CLAUDE_PROJECTS") or Path.home() / ".claude" / "projects")
-
-
-# ---------------- secrets ----------------
-SECRETS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[private key removed]"),
-    (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,}"), "[api key removed]"),
-    (re.compile(r"\b(?:sk|rk|pk)-(?:live|test|proj)?[-_]?[A-Za-z0-9]{20,}"), "[api key removed]"),
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"), "[token removed]"),
-    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"), "[token removed]"),
-    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "[token removed]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[aws key removed]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), "[api key removed]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[token removed]"),
-    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{20,}"), r"\1 [token removed]"),
-    (re.compile(r"(://[^\s:/@]+):[^\s@/]+@"), r"\1:[password removed]@"),
-    (re.compile(r"(?i)\b([A-Z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[A-Z0-9_]*)"
-                r"(\s*[:=]\s*[\"']?)([^\s\"',;]{6,})"), r"\1\2[removed]"),
-]
-
-
-def redact(text: str) -> str:
-    for rx, repl in SECRETS:
-        text = rx.sub(repl, text)
-    return text
 
 
 # ---------------- conversations ----------------
