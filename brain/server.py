@@ -406,7 +406,7 @@ def edit_note(nid: str, body: NoteIn):
     if body.content is not None:
         if not body.content.strip():
             raise HTTPException(400, "The note can't be empty.")
-        n.history.append({"at": N.now_iso(), "what": "edited by hand"})
+        n.history.append({"at": N.now_iso(), "what": "edited by hand", "before": n.content})
         n.content = body.content.strip()[:8000]
     if body.title is not None:
         n.title = body.title.strip()[:120] or n.title

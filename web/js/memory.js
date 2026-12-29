@@ -39,7 +39,7 @@ const NoteView = {
         <dt>From</dt><dd>${n.origin?.via === 'mcp' ? `Saved by an agent${n.origin.project ? ` in ${esc(n.origin.project)}` : ''}${n.origin.date ? `, ${App.when(n.origin.date)}` : ''}` : n.origin?.via === 'sleep' ? `Drawn during sleep from ${(n.origin.from || []).length} events` : n.origin?.via === 'troubleshooting' ? `Troubleshooting case ${esc(n.origin.case || '')}${n.origin.project ? ` · ${esc(n.origin.project)}` : ''}` : n.origin?.app ? `${n.origin.app === 'claude-code' ? 'Claude Code' : 'claude.ai'}${n.origin.project && n.origin.project !== 'claude.ai' ? ` · ${esc(n.origin.project)}` : ''} · “${esc(n.origin.conversation || '')}”${n.origin.date ? `, ${App.when(n.origin.date)}` : ''} <a href="#/import">(imported)</a>` : n.source_chat === 'manual' ? 'Added by hand' : n.source_chat ? `<a href="#/chat/${n.source_chat}">a chat</a>` : '–'}</dd>
         <dt>File</dt><dd class="mono">${esc(n.path)}</dd>
       </dl></div>
-      ${n.history.length ? `<div class="nv-sec"><h4>History</h4><div class="hist">${n.history.map(h => `<div><span class="meta">${App.when(h.at)}</span> · ${esc(h.what)}</div>`).join('')}</div></div>` : ''}
+      ${n.history.length ? `<div class="nv-sec"><h4>History</h4><div class="hist">${n.history.map(h => `<div><span class="meta">${App.when(h.at)}</span> · ${esc(h.what)}${h.before ? `<details><summary>Text before</summary><p>${esc(h.before)}</p></details>` : ''}</div>`).join('')}</div></div>` : ''}
       <div class="nv-sec"><details><summary class="meta" style="cursor:pointer">The markdown file</summary><pre class="raw">${esc(n.markdown)}</pre></details></div>`;
     App.openViewer({
       title: n.title || n.id, key: 'note:' + n.id, html,

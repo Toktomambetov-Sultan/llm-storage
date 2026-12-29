@@ -378,7 +378,7 @@ class MemorySystem:
         if decision and decision.action == "merge" and decision.target_id in cand_ids:
             t = cand_ids[decision.target_id]
             if decision.merged_content.strip() and decision.merged_content.strip() != t.content.strip():
-                t.history.append({"at": N.now_iso(), "what": f"merged: {d.content[:200]}"})
+                t.history.append({"at": N.now_iso(), "what": f"merged: {d.content[:200]}", "before": t.content})
                 t.content = decision.merged_content.strip()
             t.keywords = list(dict.fromkeys(t.keywords + d.keywords))[:10]
             t.tags = list(dict.fromkeys(t.tags + d.tags))[:6]
@@ -498,7 +498,8 @@ class MemorySystem:
                         if l.id != keep.id and l.id not in gone:
                             keep.add_link(l.id, l.why)
                     keep.links = [l for l in keep.links if l.id != drop.id]
-                    keep.history.append({"at": N.now_iso(), "what": f"absorbed duplicate {drop.id} during sleep"})
+                    keep.history.append({"at": N.now_iso(), "what": f"absorbed duplicate {drop.id} during sleep",
+                                         "before": drop.content})
                     self.save(keep)
                     self.delete(drop.id)
                     gone.add(drop.id)
