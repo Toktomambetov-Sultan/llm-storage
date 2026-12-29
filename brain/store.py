@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS turns(
   model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
   memory_input_tokens INTEGER, memory_output_tokens INTEGER, context_tokens INTEGER,
   full_history_tokens INTEGER, recalled INTEGER, notes_written INTEGER, latency_ms INTEGER,
-  first_token_ms INTEGER, recall_ms INTEGER, memorize_ms INTEGER, cost REAL, stopped INTEGER, error TEXT);
+  first_token_ms INTEGER, recall_ms INTEGER, memorize_ms INTEGER, cost REAL, stopped INTEGER, error TEXT,
+  cache_write_tokens INTEGER);
 """
 
 
@@ -63,6 +64,8 @@ class Store:
                 self.db.executemany("UPDATE links SET made_by=? WHERE src=? AND dst=?",
                                     [(link_origin(r["why"] or ""), r["src"], r["dst"]) for r in
                                      self.db.execute("SELECT src, dst, why FROM links").fetchall()])
+            if "cache_write_tokens" not in [r["name"] for r in self.db.execute("PRAGMA table_info(turns)")]:
+                self.db.execute("ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER")
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:
@@ -278,7 +281,7 @@ class Store:
         cols = ["id", "chat_id", "message_id", "created", "mode", "memory_on", "model", "input_tokens",
                 "output_tokens", "cache_read_tokens", "memory_input_tokens", "memory_output_tokens",
                 "context_tokens", "full_history_tokens", "recalled", "notes_written", "latency_ms",
-                "first_token_ms", "recall_ms", "memorize_ms", "cost", "stopped", "error"]
+                "first_token_ms", "recall_ms", "memorize_ms", "cost", "stopped", "error", "cache_write_tokens"]
         row = {"id": "t-" + uuid.uuid4().hex[:10], "created": _now(), **row}
         self.x(f"INSERT INTO turns({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                [row.get(c) for c in cols])

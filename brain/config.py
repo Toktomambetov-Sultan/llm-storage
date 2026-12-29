@@ -44,6 +44,9 @@ PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-sonnet-5": (2.0, 10.0),
 }
+# what reading a cached prompt costs, as a part of the input price; writing one costs 1.25 of it (5 minutes)
+CACHE_READ = {m: 0.05 for m in ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5")}
+CACHE_READ_OTHER, CACHE_WRITE = 0.1, 1.25
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 BACKENDS = ["auto", "subscription", "api", "demo"]
 

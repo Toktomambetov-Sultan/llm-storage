@@ -151,8 +151,8 @@ def test_live_turn_request_events_notes_and_cost(live):
     assert msg["meta"]["thinking"] == "Considering." and msg["meta"]["model"] == "claude-opus-5-6"
 
     t = c.get("/api/metrics").json()["turns"][0]
-    # answer: 1000*4 + 2000*0.4 + 500*5 + 50*20 = 8300 per million; memory: 300*0.1 + 80*0.5 = 70
-    assert t["cost"] == pytest.approx((8300 + 70) / 1e6)
+    # answer: 1000*4 + 2000*0.2 + 500*5 + 50*20 = 7900 per million; memory: 300*0.1 + 80*0.5 = 70
+    assert t["cost"] == pytest.approx((7900 + 70) / 1e6)
 
 
 def test_haiku_answers_without_fallbacks(live):

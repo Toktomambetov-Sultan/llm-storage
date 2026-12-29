@@ -809,6 +809,7 @@ def metrics():
                 "avg_first_token_ms": sum(firsts) / len(firsts) if firsts else None,
                 "avg_context_tokens": avg("context_tokens"), "avg_full_history_tokens": avg("full_history_tokens"),
                 "avg_input_tokens": avg("input_tokens"), "avg_output_tokens": avg("output_tokens"),
+                "avg_cache_read_tokens": avg("cache_read_tokens"), "avg_cache_write_tokens": avg("cache_write_tokens"),
                 "avg_recalled": avg("recalled"), "notes_written": sum(r["notes_written"] or 0 for r in rows),
                 "memory_tokens": sum((r["memory_input_tokens"] or 0) + (r["memory_output_tokens"] or 0) for r in rows),
                 "cost": sum(r["cost"] or 0 for r in rows), "errors": sum(1 for r in rows if r["error"]),

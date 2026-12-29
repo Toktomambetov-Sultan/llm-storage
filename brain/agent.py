@@ -29,8 +29,8 @@ def est_tokens(text: str) -> int:
 
 def price(model: str, u: Usage) -> float:
     pin, pout = config.PRICES.get(model, (0.0, 0.0))
-    # cache reads cost 0.1x the input price, 5-minute cache writes 1.25x
-    return (u.input_tokens * pin + u.cache_read_tokens * pin * 0.1 + u.cache_write_tokens * pin * 1.25
+    read = config.CACHE_READ.get(model, config.CACHE_READ_OTHER)
+    return (u.input_tokens * pin + u.cache_read_tokens * pin * read + u.cache_write_tokens * pin * config.CACHE_WRITE
             + u.output_tokens * pout) / 1e6
 
 
@@ -295,7 +295,7 @@ class Agent:
         self.store.add_turn({
             "chat_id": cid, "message_id": asst["id"], "mode": llm.mode, "memory_on": int(memory_on),
             "model": model_label, "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-            "cache_read_tokens": usage.cache_read_tokens, "memory_input_tokens": 0, "memory_output_tokens": 0,
+            "cache_read_tokens": usage.cache_read_tokens, "cache_write_tokens": usage.cache_write_tokens, "memory_input_tokens": 0, "memory_output_tokens": 0,
             "context_tokens": ctx_tokens, "full_history_tokens": full_tokens, "recalled": len(recalled),
             "notes_written": 0, "latency_ms": latency, "first_token_ms": first_ms, "recall_ms": recall_ms,
             "memorize_ms": 0, "cost": cost, "stopped": int(stop_reason == "stopped"),
@@ -304,7 +304,8 @@ class Agent:
             t.emit({"type": "error", **error, "message_id": asst["id"] if final else None})
         t.emit({"type": "done", "message": final, "user_message": user_msg,
                 "metrics": {"latency_ms": latency, "first_token_ms": first_ms, "input_tokens": usage.input_tokens,
-                            "output_tokens": usage.output_tokens, "cost": cost, "context_tokens": ctx_tokens,
+                            "output_tokens": usage.output_tokens, "cache_read_tokens": usage.cache_read_tokens,
+                            "cache_write_tokens": usage.cache_write_tokens, "cost": cost, "context_tokens": ctx_tokens,
                             "full_history_tokens": full_tokens, "recall_ms": recall_ms}})
         t.answer_done = True
 
@@ -327,7 +328,7 @@ class Agent:
                     mem_ms = int((time.perf_counter() - m0) * 1000)
                     mcost = price(s.memory_model if llm.mode == "live" else "", mu)
                     written = sum(1 for e in events if e["type"] in ("created", "merged"))
-                    self.store.update_turn_memory(asst["id"], memory_input_tokens=mu.input_tokens,
+                    self.store.update_turn_memory(asst["id"], memory_input_tokens=mu.input_tokens + mu.cache_read_tokens + mu.cache_write_tokens,
                                                   memory_output_tokens=mu.output_tokens, notes_written=written,
                                                   memorize_ms=mem_ms, cost=cost + mcost)
                     if final:

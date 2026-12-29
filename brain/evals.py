@@ -128,7 +128,8 @@ def _answer_row(done: dict) -> dict:
     met = done.get("metrics") or {}
     rec = (msg.get("meta") or {}).get("recalled") or []
     return {"answer": msg.get("content", ""), "rec": rec,
-            "input_tokens": met.get("input_tokens") or 0, "context_tokens": met.get("context_tokens") or 0,
+            "input_tokens": met.get("input_tokens") or 0,
+            "cached_tokens": (met.get("cache_read_tokens") or 0) + (met.get("cache_write_tokens") or 0), "context_tokens": met.get("context_tokens") or 0,
             "latency_ms": met.get("latency_ms") or 0, "cost": met.get("cost") or 0,
             "recalled": [r.get("title") or r.get("content", "")[:60] for r in rec][:6]}
 
@@ -443,7 +444,8 @@ def summarize(rows: list[dict]) -> dict:
             "accuracy": sum(r["correct"] for r in rs) / len(rs),
             "correct": sum(r["correct"] for r in rs),
             "avg_context_tokens": sum(r["context_tokens"] for r in rs) / len(rs),      # estimated, any mode
-            "avg_input_tokens": sum(r["input_tokens"] for r in rs) / len(rs),          # billed (live mode only)
+            "avg_input_tokens": sum(r["input_tokens"] for r in rs) / len(rs),          # not from the cache (0 in demo mode)
+            "avg_cached_tokens": sum(r.get("cached_tokens", 0) for r in rs) / len(rs),
             "avg_latency_ms": sum(r["latency_ms"] for r in rs) / len(rs),
             "answer_cost": sum(r["cost"] for r in rs),
         }

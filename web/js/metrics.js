@@ -178,7 +178,7 @@ const MetricsPage = {
         </tbody></table></div>
         <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Per question</th><th class="num">With memory</th><th class="num">Whole conversation</th></tr></thead><tbody>
           <tr><td>Context sent (tokens, estimated)</td><td class="num">${App.num(m.avg_context_tokens)}</td><td class="num">${App.num(b.avg_context_tokens)}</td></tr>
-          ${real ? `<tr><td>Input tokens${live ? ' billed' : ' (new, not cached)'}</td><td class="num">${App.num(m.avg_input_tokens)}</td><td class="num">${App.num(b.avg_input_tokens)}</td></tr>` : ''}
+          ${real ? `<tr><td>Input tokens (not cached)</td><td class="num">${App.num(m.avg_input_tokens)}</td><td class="num">${App.num(b.avg_input_tokens)}</td></tr>${m.avg_cached_tokens == null ? '' : `<tr><td>Input tokens read from or written to the cache</td><td class="num">${App.num(m.avg_cached_tokens)}</td><td class="num">${App.num(b.avg_cached_tokens)}</td></tr>`}` : ''}
           <tr><td>Reply time</td><td class="num">${App.ms(m.avg_latency_ms)}</td><td class="num">${App.ms(b.avg_latency_ms)}</td></tr>
           ${live ? `<tr><td>Answer cost (all questions)</td><td class="num">${App.money(m.answer_cost)}</td><td class="num">${App.money(b.answer_cost)}</td></tr>` : ''}
         </tbody></table></div>
@@ -228,7 +228,9 @@ const MetricsPage = {
       ['Turns', r => App.num(r.turns)],
       ['Context sent (tokens)', r => App.num(r.avg_context_tokens)],
       ['Whole conversation (tokens)', r => App.num(r.avg_full_history_tokens)],
-      ['Input tokens billed', r => App.num(r.avg_input_tokens)],
+      ['Input tokens (not cached)', r => App.num(r.avg_input_tokens)],
+      ['Input tokens read from cache', r => App.num(r.avg_cache_read_tokens)],
+      ['Input tokens written to cache', r => App.num(r.avg_cache_write_tokens)],
       ['Output tokens', r => App.num(r.avg_output_tokens)],
       ['Memories recalled', r => App.num(r.avg_recalled, 1)],
       ['Reply time', r => App.ms(r.avg_latency_ms)],
