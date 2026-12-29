@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -85,8 +86,27 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Brain memory", lifespan=lifespan)
 
 
+def foreign(request: Request) -> str:
+    """Why a request must be refused, or "". Any page open in the browser can send requests to this port, so
+    only this app's own pages and local programs (which send no Origin) are served. The Host check stops a
+    website that points its own name at 127.0.0.1. $BRAIN_ALLOWED_HOSTS adds host names, comma separated."""
+    host = request.headers.get("host", "").lower()
+    name = host.rsplit(":", 1)[0] if re.search(r":\d+$", host) else host
+    extra = {h.strip().lower() for h in os.environ.get("BRAIN_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    if name not in {"127.0.0.1", "localhost", "[::1]"} | extra:
+        return "Unknown host."
+    origin = request.headers.get("origin")
+    if origin is not None and origin.lower() not in (f"http://{host}", f"https://{host}"):
+        return "Requests from other websites are not allowed."
+    if request.url.path.startswith("/api") and request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none"):
+        return "Requests from other websites are not allowed."
+    return ""
+
+
 @app.middleware("http")
-async def no_cache(request: Request, call_next):
+async def guard(request: Request, call_next):
+    if why := foreign(request):
+        return JSONResponse({"detail": why}, status_code=403)
     if request.method != "GET" and request.url.path.startswith("/api/") and not request.url.path.startswith("/api/agent"):
         sl = getattr(S, "sleep", None)
         if sl:

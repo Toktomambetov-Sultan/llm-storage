@@ -59,6 +59,7 @@ Environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `BRAIN_PORT` | `4800` | Port to listen on (always `127.0.0.1`) |
+| `BRAIN_ALLOWED_HOSTS` | | Extra host names Brain answers to, comma separated. By default only this computer's own (`127.0.0.1`, `localhost`); requests from other websites are refused |
 | `BRAIN_DATA` | `./data` | Folder for notes, index, chats, settings and the saved key |
 | `ANTHROPIC_API_KEY` | | API key (takes precedence over the saved one) |
 | `BRAIN_NO_MODEL` | | `1` skips loading the embedding model (hashing embedder only) |
