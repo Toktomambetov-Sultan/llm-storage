@@ -1,4 +1,4 @@
-// How it works: the neural hero, chapter nav, and nine animated scenes. Each scene builds its
+// How it works: the neural hero, chapter nav, and twelve animated scenes. Each scene builds its
 // stage from scratch and plays a timeline (Web Animations API) when it scrolls into view;
 // Replay restarts it. Leaving the view cancels a running timeline. Reduced motion: every
 // scene jumps straight to its final state.
@@ -343,7 +343,7 @@ scenes.evolve = async (K, st) => {
 scenes.recall = async (K, st) => {
   const q = K.el('bubble you', 'Will <span data-w>Pixel</span> be okay in the <span data-w>storm</span>?', 50, 8, { hidden: true });
   const phase = K.el('judge', '', 50, 20, { hidden: true });
-  const S = ['1 · Search by meaning and by words', '2 · Spread along the links', '3 · Pick the strongest', '4 · Answer'].map(t => ({ classList: { add: () => { phase.style.opacity = 1; phase.textContent = t; } } }));
+  const S = ['1 · Search by meaning and by words', '2 · Spread along the links', '3 · Re-read the best, keep the top few', '4 · Answer'].map(t => ({ classList: { add: () => { phase.style.opacity = 1; phase.textContent = t; } } }));
   const N = {
     fear: [52, 40, 'sem', 'Pixel fears thunderstorms'], dog: [30, 34, 'sem', 'Has a dog called Pixel'], storm: [74, 32, 'epi', 'Storm last Friday'],
     bed: [40, 56, 'epi', 'Pixel hides under the bed'], berlin: [80, 52, 'sem', 'Lives in Berlin'], vet: [17, 52, 'sem', 'Vet: Dr. Kim'],
@@ -404,7 +404,7 @@ scenes.recall = async (K, st) => {
 
 // 7. Forgetting curve with a time slider
 scenes.forget = async (K, st) => {
-  const X0 = 9, X1 = 94, Y0 = 10, Y1 = 58, DAYS = 60;
+  const X0 = 9, X1 = 94, Y0 = 10, Y1 = 58, DAYS = 90;
   const sx = d => X0 + (d / DAYS) * (X1 - X0);
   const sy = s => Y1 - (s / 2) * (Y1 - Y0);
   const g = K.svg;
@@ -412,11 +412,11 @@ scenes.forget = async (K, st) => {
   K.line(X0, Y0, X0, Y1, { color: 'var(--line-2)' });
   K.el('lbl', 'strength', X0 + 1, Y0 - 5, { center: false, style: { textTransform: 'none', letterSpacing: 0 } });
   K.el('lbl', 'days →', X1 - 7, Y1 + 2, { center: false, style: { textTransform: 'none', letterSpacing: 0 } });
-  const recalls = [10, 22, 38];
-  const strength = (d, rec, hl0 = 6, imp = 0) => {
-    let s = 1, hl = hl0 * (1 + imp), last = 0;
-    for (const r of rec) { if (r > d) break; s = s * Math.pow(.5, (r - last) / hl); s = Math.min(2, s + .6); hl *= 1.8; last = r; }
-    return s * Math.pow(.5, (d - last) / hl);
+  const recalls = [14, 32, 58];
+  // as in memory.py: it halves every 30 days x (0.5 + importance); a recall restarts the clock and adds 0.15
+  const strength = (d, rec, imp = .5) => {
+    const past = rec.filter(r => r <= d);
+    return Math.min(3, 1 + .15 * past.length) * Math.pow(.5, (d - (past.at(-1) || 0)) / (30 * (.5 + imp)));
   };
   const path = (rec, upto) => { let p = ''; for (let d = 0; d <= upto; d += .25) p += `${p ? 'L' : 'M'}${sx(d).toFixed(2)},${sy(strength(d, rec)).toFixed(2)}`; return p; };
   const mk = (color, w, dash) => { const p = document.createElementNS(NS, 'path'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', color); p.setAttribute('stroke-width', w); p.setAttribute('stroke-linejoin', 'round'); if (dash) p.setAttribute('stroke-dasharray', dash); g.appendChild(p); return p; };
@@ -426,12 +426,12 @@ scenes.forget = async (K, st) => {
   const marks = recalls.map(r => { const m = K.el('why', 'recalled', sx(r), sy(strength(r + .01, recalls)) - 4, { center: false, hidden: true }); m.style.translate = '-50% -50%'; return m; });
   const cursor = K.line(X0, Y0, X0, Y1, { color: 'var(--accent)', dash: '2 3', opacity: .5 });
   const items = [
-    ['Pixel’s name', [3, 8, 15, 22, 30, 38, 46, 54], 0], ['Lives in Berlin', [12, 40], 0], ['Allergic to nuts', [], 4],
-    ['Dinner on Friday', [], 0], ['Guitar lessons', [25], 0],
+    ['Pixel’s name', [5, 14, 25, 36, 48, 60, 72, 84], .5], ['Lives in Berlin', [18, 60], .5], ['Allergic to nuts', [], 1],
+    ['Dinner on Friday', [], .1], ['Guitar lessons', [38], .5],
   ];
   const nodes = items.map(([label, rec, imp], i) => ({ ...K.node(12 + i * 19, 78, i === 2 ? 'pro' : i === 3 ? 'epi' : 'sem', label), rec, imp }));
   nodes.forEach(n => n.lb.style.translate = '-50% .9em');
-  const sl = K.el('slider', '<label for="days">Days passed</label><input type="range" id="days" min="0" max="60" value="0"><b id="dval">0</b>', 50, 93);
+  const sl = K.el('slider', '<label for="days">Days passed</label><input type="range" id="days" min="0" max="90" value="0"><b id="dval">0</b>', 50, 93);
   const input = $('input', sl), dval = $('#dval', sl);
   const setDay = d => {
     pUsed.setAttribute('d', path(recalls, d));
@@ -441,7 +441,7 @@ scenes.forget = async (K, st) => {
     input.value = d;
     marks.forEach((m, i) => { m.style.opacity = d >= recalls[i] ? 1 : 0; });
     nodes.forEach(n => {
-      const s = strength(d, n.rec, 6, n.imp);
+      const s = strength(d, n.rec, n.imp);
       const o = Math.max(.12, Math.min(1, s));
       n.n.style.opacity = o; n.lb.style.opacity = Math.max(.3, o);
       n.n.style.transform = `scale(${.7 + Math.min(1.2, s) * .5})`;
@@ -450,33 +450,33 @@ scenes.forget = async (K, st) => {
   input.oninput = () => { token_user = true; setDay(+input.value); };
   let token_user = false;
   setDay(0);
-  if (RM) { setDay(60); return; }
+  if (RM) { setDay(DAYS); return; }
   const t0 = performance.now(), D = 7000;
   while (true) {
     K.check();
     if (token_user) return;
     const p = Math.min(1, (performance.now() - t0) / D);
-    setDay(p * 60);
+    setDay(p * DAYS);
     if (p >= 1) break;
     await new Promise(r => requestAnimationFrame(r));
   }
 };
 
-// 8. Sleep: merge, link, let go
+// 8. Sleep: merge, turn events into a fact, let go
 scenes.sleep = async (K, st) => {
   st.classList.remove('dark');
   const dup = [['Likes coffee', 8, 12], ['Loves coffee', 11, 30], ['Drinks coffee every morning', 14, 48]].map(([t, x, y]) =>
     K.el('card', `<div class="row"><span class="kind semantic">semantic</span><span class="t">${t}</span></div>`, x, y, { center: false, w: 36 }));
-  const run1 = K.el('card', '<div class="row"><span class="kind semantic">semantic</span><span class="t">Runs on weekends</span></div>', 58, 16, { center: false, w: 34 });
-  const run2 = K.el('card', '<div class="row"><span class="kind episodic">episodic</span><span class="t">Signed up for a 10k</span></div>', 62, 44, { center: false, w: 34 });
-  const faded = K.el('card', '<div class="row"><span class="kind episodic">episodic</span><span class="t">Saw a red car once</span></div>', 34, 74, { center: false, w: 32, style: { opacity: .35 } });
+  const runs = [['Ran 5 km on Sunday', 6], ['Bought running shoes', 27], ['Signed up for a 10k', 48]].map(([t, y]) =>
+    K.el('card', `<div class="row"><span class="kind episodic">episodic</span><span class="t">${t}</span></div>`, 61, y, { center: false, w: 35 }));
+  const faded = K.el('card', '<div class="row"><span class="kind episodic">episodic</span><span class="t">Saw a red car once</span></div>', 8, 74, { center: false, w: 34, style: { opacity: .35 } });
   await K.wait(700);
   st.classList.add('dark');
-  const moon = K.el('moon', '', 88, 14, { hidden: true });
+  const moon = K.el('moon', '', 50.5, 74, { hidden: true });
   const stars = Array.from({ length: 22 }, (_, i) => K.el('star', '', (i * 37) % 100, (i * 53) % 60, { center: false }));
   stars.forEach((s, i) => K.anim(s, [{ opacity: 0 }, { opacity: .8 }, { opacity: .3 }], { d: 1600, delay: i * 60 }).catch(() => {}));
   await K.show(moon, { d: 800 });
-  const zz = K.el('lbl', 'z z z', 80, 26, { hidden: true, style: { color: '#c9c9ff' } });
+  const zz = K.el('lbl', 'z z z', 50.5, 63, { hidden: true, style: { color: '#c9c9ff' } });
   K.show(zz, { d: 500 });
   await K.wait(300);
   // merge the duplicates
@@ -487,23 +487,140 @@ scenes.sleep = async (K, st) => {
   const badge = document.createElement('span'); badge.className = 'chip kw'; badge.textContent = '×3 merged';
   $('.row', dup[1]).appendChild(badge);
   await K.pop(badge, { d: 350 });
-  // link the close ones
-  const l = K.line(75, 28, 79, 44, { draw: true, color: '#a5a6ff', w: 2.5 });
-  await K.drawLine(l, 500);
-  const w = K.el('why', 'found close', 84, 37, { center: false, hidden: true });
-  w.style.translate = '-50% -50%';
-  await K.pop(w, { d: 300 });
+  // deep sleep: three events show one lasting fact, linked to them
+  const fact = K.el('card', '<div class="row"><span class="kind semantic">new fact</span><span class="t">Is training for a race</span></div>', 61, 74, { center: false, w: 35, hidden: true });
+  await Promise.all([12, 33, 54].map((y, i) => K.drawLine(K.line(61, y, 57, y, { draw: true, color: '#a5a6ff', w: 2.5 }), 300 + i * 80)));
+  await K.drawLine(K.line(57, 12, 57, 79, { draw: true, color: '#a5a6ff', w: 2.5 }), 500);
+  await K.drawLine(K.line(57, 79, 61, 79, { draw: true, color: '#a5a6ff', w: 2.5 }), 200);
+  await K.pop(fact, { d: 450 });
+  await K.wait(400);
   // let the faded one go
   await K.anim(faded, [{ opacity: .35, transform: 'none' }, { opacity: 0, transform: 'translateY(30px) scale(.9)' }], { d: 900 });
   await K.wait(400);
   st.classList.remove('dark');
   K.hide(moon, { d: 500 }); K.hide(zz, { d: 300 });
   stars.forEach(s => s.style.opacity = 0);
-  const m = K.el('judge', '☀️ Morning: a tidier memory', 50, 92, { hidden: true });
+  const m = K.el('judge', '☀️ Morning: a tidier memory, backed up', 28, 88, { hidden: true });
   await K.show(m, { d: 400 });
 };
 
-// 9. Illustrative chart: tokens per reply with and without memory
+// 9. Three sources, one filter: what was said becomes notes
+scenes.sources = async (K, st) => {
+  const src = [['This chat', 'after every reply', 13], ['Claude Code', 'when a session goes quiet', 38], ['claude.ai', 'from your export', 63]].map(([t, c, y]) =>
+    K.el('card', `<span class="t">${t}</span><span class="c">${c}</span>`, 4, y, { center: false, w: 27 }));
+  K.el('lbl', 'You and Claude', 4, 5, { center: false });
+  K.el('lbl', 'Long-term memory', 66, 5, { center: false });
+  const base = [[70, 32, 'epi'], [93, 13, 'sem'], [68, 58, 'pro'], [92, 60, 'sem']];
+  base.forEach(([x, y, k]) => K.node(x, y, k));
+  [[0, 1], [0, 2], [1, 3]].forEach(([a, b]) => K.line(base[a][0], base[a][1], base[b][0], base[b][1]));
+  const gate = K.el('gate', '<b>Filter</b>', 48, 44, { w: 13, style: { height: '66%' } });
+  const verdict = K.el('judge', '', 48, 84, { hidden: true });
+  const says = [
+    [0, 'I moved to Lisbon', 'sem', 'Moved to Lisbon', 80, 16, 1], [1, '▸ 412 lines of test output', null, 'Program output: skipped'],
+    [1, 'We deploy with Helm', 'pro', 'Deploys with Helm', 81, 43, 0], [1, 'password: hunter2', null, 'Password: removed'],
+    [2, 'Keep answers short', 'sem', 'Prefers short answers', 80, 72, 3],
+  ];
+  for (const [i, text, kind, label, nx, ny, link] of says) {
+    const y = [19, 44, 69][i];
+    src[i].style.borderColor = 'var(--accent)';
+    const b = K.el(`bubble ${kind ? 'you' : 'ai'}`, text, 22, y, { hidden: true, style: { zIndex: 3 } });
+    await K.show(b, { d: 300 });
+    await K.wait(350);
+    await K.moveTo(b, 48, 44, { d: 600 });
+    if (kind) {
+      await K.anim(b, [{ left: '48%', top: '44%', transform: 'scale(1)', opacity: 1 }, { left: nx + '%', top: ny + '%', transform: 'scale(.25)', opacity: .2 }], { d: 600 });
+      const n = K.node(nx, ny, kind, label, { hidden: true });
+      await Promise.all([K.pop(n.n), K.show(n.lb, { d: 300 }), K.drawLine(K.line(nx, ny, base[link][0], base[link][1], { draw: true, color: 'var(--accent)', w: 2 }), 400)]);
+    } else {
+      verdict.textContent = label;
+      gate.classList.add('no');
+      K.show(verdict, { d: 200 });
+      await K.anim(b, [{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(.6)', opacity: 0 }], { d: 500 });
+      await K.wait(700);
+      gate.classList.remove('no');
+      await K.hide(verdict, { d: 200 });
+    }
+    b.remove();
+    src[i].style.borderColor = '';
+  }
+  verdict.innerHTML = '<b style="color:var(--good)">✓</b> Kept automatically';
+  await K.show(verdict, { d: 400 });
+};
+
+// 10. A Claude Code prompt gets the notes that fit, and only those
+scenes.agents = async (K, st) => {
+  const term = K.el('term', '<div class="term-top"><i></i><i></i><i></i><span>Claude Code</span></div>', 4, 7, { center: false, w: 45, style: { height: '86%' } });
+  const line = (cls, html = '') => { const d = document.createElement('div'); d.className = 'tl ' + cls; d.innerHTML = html; term.appendChild(d); return d; };
+  K.el('lbl', 'Brain', 54, 8, { center: false });
+  const p = line('you');
+  await K.type(p, 'Why does the staging deploy fail?', 34);
+  await K.wait(250);
+  for (let i = 0; i < 2; i++) K.pulse(49, 20, 56, 22, 500 + i * 150).catch(() => {});
+  await K.wait(450);
+  const list = K.el('cands', [['Staging has its own settings', 91], ['Deploys wait for migrations', 64], ['Prefers short answers', 6], ['Likes jazz', 2]]
+    .map(([t, v]) => `<div class="cand" data-v="${v}"><span>${t}</span><u><i></i></u></div>`).join('') + '<div class="judge"><span class="spin"></span> Does it really fit?</div>'
+    + '<div class="tools"><span class="lbl2">Or Claude asks on its own</span>' + ['recall', 'remember', 'forget', 'search_repo', 'read_repo'].map(t => `<code>${t}</code>`).join('') + '</div>', 54, 15, { center: false, w: 42 });
+  const q = $('.judge', list), tools = $('.tools', list);
+  q.style.opacity = tools.style.opacity = 0;
+  const rows = $$('.cand', list);
+  rows.forEach(r => { r.style.opacity = 0; });
+  for (const r of rows) await K.show(r, { d: 220 });
+  await K.show(q, { d: 250 });
+  for (const r of rows) { $('i', r).style.width = r.dataset.v + '%'; await K.wait(260); }
+  await K.wait(450);
+  rows.forEach(r => r.classList.add(+r.dataset.v > 15 ? 'yes' : 'no'));
+  q.innerHTML = '<b style="color:var(--good)">✓</b> 2 fit, 2 left out';
+  await K.wait(500);
+  K.pulse(54, 24, 47, 34, 500).catch(() => {});
+  await K.wait(450);
+  const add = line('mem', '<b>From memory</b><span>Staging has its own settings</span><span>Deploys wait for migrations</span>');
+  await K.show(add, { d: 400 });
+  await K.wait(400);
+  const ans = line('ai');
+  await K.type(ans, 'Staging’s settings still name the old migration, so the deploy waits for it and times out.', 60);
+  await K.wait(300);
+  await K.show(tools, { d: 400 });
+};
+
+// 11. Three branches, mostly the same lines: only new ones go into the library
+scenes.repos = async (K, st) => {
+  const COLS = [['main', 4, 0], ['fix/refunds', 26, 1], ['feat/vouchers', 48, 2]], LEN = [82, 60, 74, 48, 68, 78, 56];
+  const y = i => 25 + i * 5.6;
+  const bars = COLS.map(([name, x, extra]) => {
+    K.el('card', '', x, 9, { center: false, w: 19, style: { height: '56%' } });
+    K.el('bname', name, x + 1.5, 13, { center: false });
+    return LEN.slice(0, 5 + extra).map((w, i) => K.el('bar-line', '', x + 1.5, y(i), { center: false, w: 16 * w / 100 }));
+  });
+  K.el('tray', '', 74, 9, { center: false, w: 22, style: { height: '56%' } });
+  K.el('bname', 'Library', 75.5, 13, { center: false });
+  const count = K.el('judge', '', 50, 71, { hidden: true });
+  let read = 0, kept = 0;
+  const tell = () => { count.innerHTML = `${read} lines read, <b>${kept} kept</b>`; };
+  tell();
+  await K.show(count, { d: 300 });
+  for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < bars[c].length; i++) {
+      const b = bars[c][i];
+      read++;
+      if (i < kept) { b.classList.add('dup'); tell(); await K.wait(110); continue; }
+      kept++;
+      if (c) b.classList.add('new');
+      const f = K.el('bar-line' + (c ? ' new' : ''), '', COLS[c][1] + 1.5, y(i), { center: false, w: 16 * LEN[i] / 100, style: { zIndex: 3 } });
+      tell();
+      await K.moveTo(f, 75.5, y(i), { d: c ? 750 : 260 });
+    }
+    await K.wait(300);
+  }
+  await K.wait(300);
+  const q = K.el('bubble you', 'How do refunds work?', 20, 87, { hidden: true });
+  await K.show(q, { d: 350 });
+  await K.wait(300);
+  await K.pulse(85, 53, 80, 80, 600);
+  const hit = K.el('card', '<div class="row"><span class="kind procedural">code</span><span class="t">refunds.py</span></div><div class="row"><span class="chip">branch fix/refunds</span><span class="chip">PR #42 open</span><span class="chip warn">not on main yet</span></div>', 40, 78, { center: false, w: 56, hidden: true });
+  await K.show(hit, { d: 450 });
+};
+
+// 12. Illustrative chart: tokens per reply with and without memory
 scenes.measure = async (K, st) => {
   const X0 = 11, X1 = 92, Y0 = 16, Y1 = 80, T = 60, MAX = 25000;
   const sx = t => X0 + ((t - 1) / (T - 1)) * (X1 - X0);

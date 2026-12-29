@@ -23,13 +23,13 @@
     <div class="hero-in">
       <p class="eyebrow">An explainer for everyone</p>
       <h1 class="split">How an AI can remember like you do</h1>
-      <p class="lede">Chat assistants forget. Brain gives one a memory that works a bit like a human’s: a short-term memory for the conversation, and a long-term memory of linked notes it writes, connects, strengthens and sometimes forgets. Here is how, in eight small steps.</p>
+      <p class="lede">Chat assistants forget. Brain gives one a memory that works a bit like a human’s: a short-term memory for the conversation, and a long-term memory of linked notes it writes, connects, strengthens and sometimes forgets. It learns from your chats and Claude Code sessions, and it can read your GitHub repositories. Here is how, in twelve small steps.</p>
       <div class="hero-cta"><a class="cta" href="#desk">Start the tour</a><a class="ghost-cta" href="/">Skip to the app</a></div>
     </div>
     <a class="scroll-cue" href="#desk" aria-label="Scroll down"><span></span></a>
   </section>
 
-  <section class="scene" id="desk" data-title="The problem">
+  <section class="scene" id="desk" data-title="Problem">
     <div class="copy">
       <span class="num">1</span>
       <h2>The problem: a small desk</h2>
@@ -69,7 +69,8 @@
       <h2>Linking: a web of knowledge</h2>
       <p>A new note isn’t just filed away. Brain looks for the notes that are <b>most similar in meaning</b>, then asks the model which ones are <b>really related</b>: same person, same pet, same project.</p>
       <p>Those get <b>links</b>, with a short reason. Over time the notes form a web, like a Zettelkasten or a mind map, so one memory can lead to another.</p>
-      <p class="aside">This is the core idea of A-MEM (NeurIPS 2025), which the app follows. See it in <b>Knowledge graph</b>.</p>
+      <p>Two notes that merely <b>read alike</b> can get a link as well, but a weaker one: it counts half when Brain follows it.</p>
+      <p class="aside">This is the core idea of A-MEM (NeurIPS 2025), which the app follows. See it in <b>Knowledge graph</b>, where the weaker links are dashed.</p>
     </div>
     <div class="stage-wrap"><div class="stage" id="st-link" role="img" aria-label="A new note finds similar notes, and links are drawn to the related ones"></div><button class="replay" data-scene="link">Replay</button></div>
   </section>
@@ -80,6 +81,7 @@
       <h2>Memories change with new ones</h2>
       <p>When you learn something new, it changes how you see what you already knew. Here too: a new note can <b>update</b> the notes it links to, refining their context and tags.</p>
       <p>And when a fact changes (you moved to another city), the old note isn’t deleted. It is marked <b>outdated</b> and points to the new one, so Brain knows what <i>was</i> true and what <i>is</i>.</p>
+      <p class="aside">When a note is edited or merged, its earlier text is kept in the note’s <b>History</b>.</p>
     </div>
     <div class="stage-wrap"><div class="stage" id="st-evolve" role="img" aria-label="An old note is updated by a new linked note; a changed fact marks the old note as outdated"></div><button class="replay" data-scene="evolve">Replay</button></div>
   </section>
@@ -88,8 +90,8 @@
     <div class="copy">
       <span class="num">6</span>
       <h2>Recalling: one thought leads to another</h2>
-      <p>Before answering, Brain searches long-term memory two ways at once: by <b>meaning</b> (“storm” is close to “thunderstorms”) and by <b>exact words</b>. The best matches light up.</p>
-      <p>Then, like a thought that reminds you of another, the activation <b>spreads along the links</b> to connected notes, fading with each step. The strongest few are put on the desk next to your message, and only then does the model answer.</p>
+      <p>Before answering, Brain searches long-term memory two ways at once: by <b>meaning</b> (“storm” is close to “thunderstorms”) and by <b>exact words</b>. The best matches light up. Meaning works across languages: a question in Russian can find a note written in English.</p>
+      <p>Then, like a thought that reminds you of another, the activation <b>spreads along the links</b> to connected notes, fading with each step. A small model on your computer then <b>re-reads the best candidates</b> against your question. The top few are put on the desk next to your message, and only then does the model answer.</p>
       <p class="aside">The <b>Memory inspector</b> beside every chat shows exactly what was recalled and why.</p>
     </div>
     <div class="stage-wrap"><div class="stage" id="st-recall" role="img" aria-label="A question lights up matching notes; activation spreads along links; the best notes go on the desk; an answer appears"></div><button class="replay" data-scene="recall">Replay</button></div>
@@ -99,9 +101,9 @@
     <div class="copy">
       <span class="num">7</span>
       <h2>Use it or lose it</h2>
-      <p>Memories you never use fade; memories you use often get stronger. Each note has a <b>strength</b> that halves after a while without use (the forgetting curve) and jumps up every time it is recalled.</p>
+      <p>Memories you never use fade; memories you use often get stronger. Each note has a <b>strength</b> that halves after about a month without use (the forgetting curve). Each time it is recalled, the clock starts again and the note ends up a little stronger than before.</p>
       <p>Important notes fade more slowly. Notes recalled <b>together</b> strengthen the link between them: “neurons that fire together wire together.”</p>
-      <p class="aside">Drag the slider to let time pass.</p>
+      <p class="aside">Drag the slider to let time pass. Settings → Memory sets how fast notes fade.</p>
     </div>
     <div class="stage-wrap"><div class="stage" id="st-forget" role="img" aria-label="A forgetting curve: strength fades over time and jumps up at each recall"></div><button class="replay" data-scene="forget">Replay</button></div>
   </section>
@@ -110,18 +112,57 @@
     <div class="copy">
       <span class="num">8</span>
       <h2>Sleep tidies up</h2>
-      <p>While you sleep, your brain sorts the day’s memories. Brain has a <b>Sleep</b> button that does something similar: it merges notes that say the same thing, links notes that turned out to be close, and lets faded ones go quiet.</p>
-      <p class="aside">Memory page → <b>Sleep</b>.</p>
+      <p>While you sleep, your brain sorts the day’s memories. Brain does something similar, in two depths:</p>
+      <p><b>Light sleep</b> merges notes that say the same thing and links notes that turned out to be close. <b>Deep sleep</b> also asks the model to turn several related events into one lasting fact, and to mark facts that a newer note contradicts as outdated.</p>
+      <p>It happens by itself once a day, when Brain has been idle for a while. After every sleep, your notes are <b>backed up</b> on your computer.</p>
+      <p class="aside">To do it now: Memory page → <b>Sleep</b>.</p>
     </div>
-    <div class="stage-wrap"><div class="stage night" id="st-sleep" role="img" aria-label="At night duplicate notes merge, new links form and faded notes drift away"></div><button class="replay" data-scene="sleep">Replay</button></div>
+    <div class="stage-wrap"><div class="stage night" id="st-sleep" role="img" aria-label="At night duplicate notes merge, three events become one lasting fact and a faded note drifts away"></div><button class="replay" data-scene="sleep">Replay</button></div>
+  </section>
+
+  <section class="scene" id="sources" data-title="Learning">
+    <div class="copy">
+      <span class="num">9</span>
+      <h2>It learns wherever you talk to Claude</h2>
+      <p>Memories don’t only come from the chat in this app. Brain can also learn from your <b>Claude Code sessions</b>, once each has been quiet for ten minutes, and from the conversations in your <b>claude.ai export</b>.</p>
+      <p>It reads only what you and Claude <b>said</b>. Program output and file contents are skipped, and anything that looks like a <b>password or key is removed</b> before a model sees the text.</p>
+      <p>What it learns is <b>kept automatically</b>. There is nothing to approve, and you can edit or delete any note whenever you like.</p>
+      <p class="aside">Past conversations: <b>Import</b> page. New sessions: Settings → Claude Code sessions.</p>
+    </div>
+    <div class="stage-wrap"><div class="stage" id="st-sources" role="img" aria-label="Sentences from this chat, Claude Code and claude.ai pass a filter that skips program output and removes a password; the rest become notes"></div><button class="replay" data-scene="sources">Replay</button></div>
+  </section>
+
+  <section class="scene" id="agents" data-title="Claude Code">
+    <div class="copy">
+      <span class="num">10</span>
+      <h2>It helps in every Claude Code session</h2>
+      <p>Once connected, Brain looks at each prompt you send in Claude Code and slips in the few notes that <b>really fit</b>, those from the same project first. That way Claude can build on what you decided last week without you repeating it.</p>
+      <p>It is picky on purpose: a note is given <b>once per session</b>, outdated notes are left out, and if nothing fits, <b>nothing is added</b>. If Brain isn’t running, Claude Code simply works as usual.</p>
+      <p>Claude can also ask on its own, with tools to recall, save or forget a memory and to search your repositories.</p>
+      <p class="aside">To connect it: <code>brain hook install</code> and <code>brain mcp install</code>.</p>
+    </div>
+    <div class="stage-wrap"><div class="stage" id="st-agents" role="img" aria-label="A prompt in a terminal is compared with notes; the two that fit are added and Claude answers with them"></div><button class="replay" data-scene="agents">Replay</button></div>
+  </section>
+
+  <section class="scene" id="repos" data-title="Repositories">
+    <div class="copy">
+      <span class="num">11</span>
+      <h2>It can read your GitHub repositories</h2>
+      <p>Give Brain a repository and it reads the code on <b>every branch</b>, plus pull requests, issues, commits and releases. All of it goes into a <b>separate library</b> beside your notes, so thousands of files don’t bury what you told it.</p>
+      <p>Branches are mostly copies of each other. Brain takes the main branch first, then keeps only pieces with <b>a line it doesn’t have yet</b>. Every result says where it is from, so unfinished work isn’t mistaken for the real thing.</p>
+      <p>The library is built on your computer without a model, and checked for changes every six hours. When you ask about a repository, only the best excerpts are sent along with your question.</p>
+      <p class="aside"><b>Import</b> page → GitHub repositories. Files that hold keys are left out.</p>
+    </div>
+    <div class="stage-wrap"><div class="stage" id="st-repos" role="img" aria-label="Three branches with mostly the same lines; only lines that are new go into the library; a question then finds one, labelled with its branch"></div><button class="replay" data-scene="repos">Replay</button></div>
   </section>
 
   <section class="scene" id="measure" data-title="Measuring">
     <div class="copy">
-      <span class="num">9</span>
+      <span class="num">12</span>
       <h2>Does it help? Measure it</h2>
       <p>Without memory, every reply re-reads the whole conversation, so the cost keeps climbing. With memory, the desk holds a few recent messages plus a handful of recalled notes, so it stays about the same size however long you talk.</p>
-      <p>The app measures every turn: tokens sent, time, cost, what was recalled and written. Try the same questions in a memory-on and a memory-off chat and compare them on the <b>Metrics</b> page.</p>
+      <p>The app measures every turn: tokens sent, time, cost, what was recalled and written. Compare chats with memory on and off on the <b>Metrics</b> page.</p>
+      <p class="aside">The <b>benchmark</b> there asks the same questions twice, once with memory and once with the whole conversation, and grades the answers.</p>
     </div>
     <div class="stage-wrap"><div class="stage" id="st-measure" role="img" aria-label="Illustrative chart: tokens per reply grow steadily without memory and stay flat with memory"></div><button class="replay" data-scene="measure">Replay</button></div>
   </section>
@@ -129,7 +170,7 @@
   <section class="outro" id="try" data-title="Try it">
     <h2>Try it yourself</h2>
     <p>Tell Brain a few things about yourself, open a new chat, and ask what it remembers. Then watch the notes appear in the graph.</p>
-    <div class="hero-cta"><a class="cta" href="/">Open the chat</a><a class="ghost-cta" href="/#/graph">See the knowledge graph</a></div>
+    <div class="hero-cta"><a class="cta" href="/">Open the chat</a><a class="ghost-cta" href="/#/graph">See the knowledge graph</a><a class="ghost-cta" href="/#/import">Import conversations or a repository</a></div>
     <p class="refs">Built on ideas from <a href="https://arxiv.org/abs/2502.12110" target="_blank" rel="noopener">A-MEM</a> (linked, evolving notes), <a href="https://arxiv.org/abs/2405.14831" target="_blank" rel="noopener">HippoRAG</a> (recall that spreads along links) and <a href="https://arxiv.org/abs/2310.08560" target="_blank" rel="noopener">MemGPT</a> (short-term and long-term memory for language models).</p>
   </section>
 </main>
