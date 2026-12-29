@@ -534,15 +534,16 @@ class Importer:
             raise RuntimeError("busy")
         convs = self.state["conversations"]
         targets = list(convs) if keys is None else [k for k in keys if k in convs]
-        removed = 0
+        removed, gone = 0, []
         for k in targets:
             for nid in convs[k].get("notes") or []:
+                gone.append(nid)                  # also one that sleep merged away since: the backup has it
                 if self.memory.delete(nid):
                     removed += 1
             del convs[k]
         # notes another conversation merged into stay; only notes this import created go
         self._save_state()
-        return {"conversations": len(targets), "notes": removed}
+        return {"conversations": len(targets), "notes": removed, "ids": gone}
 
     # ---- the job ----
     def running(self) -> bool:

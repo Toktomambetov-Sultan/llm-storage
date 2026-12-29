@@ -10,6 +10,12 @@ def no_real_claude_code(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_real_backup(monkeypatch, tmp_path_factory):
+    """Tests never write to ~/.brain-backup."""
+    monkeypatch.setenv("BRAIN_BACKUP", str(tmp_path_factory.mktemp("backup")))
+
+
+@pytest.fixture(autouse=True)
 def test_client_host(monkeypatch):
     """Starlette's TestClient calls itself "testserver"."""
     monkeypatch.setenv("BRAIN_ALLOWED_HOSTS", "testserver")

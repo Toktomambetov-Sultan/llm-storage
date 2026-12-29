@@ -209,6 +209,10 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("learn", help="queue a Claude Code session transcript to be learned")
     p.add_argument("transcript", nargs="?")
     p.add_argument("--now", action="store_true", help="learn what is queued now, without waiting")
+    p = sub.add_parser("backup", help="the notes' own git history: status, now, restore")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "now", "restore"])
+    p.add_argument("note", nargs="?", default="", help="restore: the note's id")
+    p.add_argument("commit", nargs="?", default="", help="restore: from this commit (default: the last that has it)")
     p = sub.add_parser("hook", help="wire the Claude Code hook")
     p.add_argument("action", choices=["install", "uninstall", "status"])
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
@@ -245,6 +249,15 @@ def main(argv: list[str] | None = None) -> None:
         r = call("POST", "/api/memory/notes", {"content": a.text}, timeout=180)
         for e in r.get("events") or []:
             print(f"{e.get('type', 'note')}: {e.get('title') or e.get('id', '')}")
+    elif a.cmd == "backup":
+        if a.action == "restore":
+            r = call("POST", "/api/memory/backup/restore", {"id": a.note, "commit": a.commit})
+            print(f"Restored {r['note']['title']} from {r['commit']}.")
+            return
+        r = call("POST" if a.action == "now" else "GET", "/api/memory/backup", {} if a.action == "now" else None, timeout=120)
+        print("Backup is off." if r["off"] else f"{r['path']}" if r["commits"] else "No backup yet: it is made after a sleep, or with `brain backup now`.")
+        for c in r["commits"]:
+            print(f"  {c['id']}  {c['at'][:16]}  {c['what']}")
     elif a.cmd == "learn":
         if a.transcript:
             r = call("POST", "/api/agent/learn", {"transcript": str(Path(a.transcript).resolve()), "final": a.now})

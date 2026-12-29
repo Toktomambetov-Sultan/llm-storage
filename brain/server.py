@@ -24,6 +24,7 @@ from . import rerank
 from .evals import Evals, calls_estimate
 from .importer import UPLOAD_MAX, Importer
 from .agent import Agent
+from .backup import Backup
 from .bridge import Bridge
 from .embed import Embedder
 from .llm import LLMError
@@ -64,7 +65,8 @@ def init_state(load_model: bool = True) -> None:
     code_ranker = rerank.Reranker(model=rerank.ENGLISH_MODEL) if load_model else None
     S.repos = RepoIndex(Embedder(load_model=load_model, model=ENGLISH_MODEL), lambda: code_ranker)
     S.agent.repos = S.repos
-    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm)
+    S.backup = Backup(config.NOTES_DIR)
+    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -460,7 +462,44 @@ def review_approve(body: ReviewIn):
 def delete_note(nid: str):
     note_or_404(nid)
     S.memory.delete(nid)
-    return {"ok": True}
+    return {"ok": True, **forget_backup([nid])}
+
+
+def forget_backup(ids: list[str]) -> dict:
+    """The user deleted these notes: take them out of the backup's history as well, and say so if that failed."""
+    try:
+        S.backup.forget(ids)
+        return {}
+    except Exception as e:  # noqa: BLE001 - the notes themselves are gone already
+        return {"warning": f"Deleted, but the backup still has it: {str(e)[:200]}"}
+
+
+@app.get("/api/memory/backup")
+def backup_status():
+    return S.backup.status()
+
+
+@app.post("/api/memory/backup")
+def backup_now():
+    r = S.backup.save("Saved by hand")
+    if r.get("error"):
+        raise HTTPException(500, f"The backup failed: {r['error']}")
+    return {**r, **S.backup.status()}
+
+
+class RestoreIn(BaseModel):
+    id: str
+    commit: str = ""
+
+
+@app.post("/api/memory/backup/restore")
+def backup_restore(body: RestoreIn):
+    try:
+        commit = S.backup.restore(body.id, body.commit)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    S.memory.save(N.read_note(config.NOTES_DIR, body.id))
+    return {"commit": commit, "note": get_note(body.id)}
 
 
 @app.get("/api/memory/sleep")
@@ -512,6 +551,7 @@ def reset_memory():
     if S.importer.running():
         raise HTTPException(409, "An import is running. Stop it first.")
     S.memory.reset()
+    S.backup.erase()
     S.importer.state = {"conversations": {}}      # nothing imported is left, so all of it can come back
     S.importer._save_state()
     return {"ok": True}
@@ -550,7 +590,8 @@ def import_stop():
 @app.post("/api/import/forget")
 def import_forget(body: ImportIn):
     try:
-        return S.importer.forget(body.keys)
+        r = S.importer.forget(body.keys)
+        return {**r, **forget_backup(r.pop("ids"))}
     except RuntimeError:
         raise HTTPException(409, "Stop the import first.") from None
 

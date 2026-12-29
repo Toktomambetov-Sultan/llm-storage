@@ -315,7 +315,7 @@ const MemoryPage = {
 
   async reset() {
     const n = App.status?.notes || 0;
-    const typed = await App.ask({ title: 'Erase all memory?', text: `All ${n} note${n === 1 ? '' : 's'} and their markdown files will be deleted. Chats stay. This can't be undone.\n\nType ERASE to confirm.`, input: true, placeholder: 'ERASE', okText: 'Erase everything', danger: true });
+    const typed = await App.ask({ title: 'Erase all memory?', text: `All ${n} note${n === 1 ? '' : 's'} and their markdown files will be deleted, with their backup history. Chats stay. This can't be undone.\n\nType ERASE to confirm.`, input: true, placeholder: 'ERASE', okText: 'Erase everything', danger: true });
     if (typed === null) return;
     if (typed.trim() !== 'ERASE') return App.flash('Not erased: type ERASE to confirm.', { bad: true });
     try { await App.api('POST', '/api/memory/reset'); App.flash('Memory erased'); App.poll(); this.refresh(); }
