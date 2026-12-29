@@ -246,11 +246,11 @@ def test_vectors_from_the_stand_in_are_redone_once_the_model_is_ready(mem):
         remember(mem, t)                                   # embedded by the hash stand-in
     ids = [n.id for n in mem.store.all_notes()]
     # the old race: a stand-in vector stored under the model's name
-    mem.store.x("UPDATE vectors SET model='all-MiniLM-L6-v2' WHERE id=?", (ids[0],))
+    mem.store.x("UPDATE vectors SET model=? WHERE id=?", (mem.embedder.label, ids[0]))
     mem.embedder._model = FakeModel()
     assert mem.vector_search(mem.embedder.embed_one("cat"), 5) == []   # nothing usable yet, and no crash
     assert mem.reembed_missing() == len(ids)
-    got, mat = mem.store.vectors("all-MiniLM-L6-v2", 384)
+    got, mat = mem.store.vectors(mem.embedder.label, 384)
     assert sorted(got) == sorted(ids) and mat.shape == (len(ids), 384)
     # a vector made before the model was ready is not stored under the model's name
     n = mem.store.get_note(ids[1])

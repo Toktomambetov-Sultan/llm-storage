@@ -74,14 +74,11 @@ def test_recall_from_the_hook_honours_the_switch(client):
 
 def test_hook_recall_wants_notes_close_in_meaning(client, monkeypatch):
     learn_all(client)
-    from brain import bridge
     q = {"query": "How does it deploy? Django", "cwd": "C:/work/shop", "min_score": 0, "hook": True}
-    monkeypatch.setattr(type(client.server.S.embedder), "name", property(lambda self: "all-MiniLM-L6-v2"))  # MiniLM scale
-    monkeypatch.setattr(bridge, "HOOK_MIN_VECTOR", 0.0)
-    monkeypatch.setattr(bridge, "HOOK_MIN_VECTOR_SAME_PROJECT", 0.0)
+    limit = lambda x: monkeypatch.setattr(type(client.server.S.embedder), "hook_threshold", property(lambda self: x))  # noqa: E731
+    limit(0.0)
     assert client.post("/api/agent/recall", json=q).json()["notes"]
-    monkeypatch.setattr(bridge, "HOOK_MIN_VECTOR", 1.01)
-    monkeypatch.setattr(bridge, "HOOK_MIN_VECTOR_SAME_PROJECT", 1.01)
+    limit(1.01)
     assert client.post("/api/agent/recall", json=q).json()["notes"] == []
     q["hook"] = False                                       # the CLI asks on purpose: keyword hits count
     assert client.post("/api/agent/recall", json=q).json()["notes"]
@@ -338,8 +335,9 @@ def test_notes_the_user_imports_need_no_review(client):
 class FakeReranker:
     ready = True
     status = "ready"
+    pool, hook_threshold = 8, 0.3
 
-    def scores(self, query, texts):            # relevant: the note names Helm and the prompt asks about it
+    def scores(self, query, texts, budget=None):            # relevant: the note names Helm and the prompt asks about it
         return [0.9 if "helm" in query.lower() and "helm" in t.lower() else 0.02 for t in texts]
 
 

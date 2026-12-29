@@ -34,7 +34,6 @@ from .store import Store
 
 
 MIN_RECALL_SCORE = 0.12
-RERANK_POOL = 18          # candidates the cross-encoder re-scores
 RERANK_WEIGHT = 0.7
 RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
 
@@ -215,7 +214,8 @@ class MemorySystem:
 
     # ---------------- recall ----------------
     def recall(self, query: str, k: int, hops: int, half_life_days: float, reinforce: bool = True,
-               rerank: bool = True) -> list[Recalled]:
+               rerank: bool = True, exclude: set[str] | None = None, budget: float | None = None) -> list[Recalled]:
+        """exclude: notes to leave out (the session already has them). budget: seconds the re-ranker may take."""
         if k <= 0 or not query.strip() or self.store.note_count() == 0:
             return []
         now = time.time()
@@ -263,7 +263,7 @@ class MemorySystem:
         # weight by strength (forgetting curve); superseded notes are kept but rank low
         results: list[Recalled] = []
         for nid, a in activation.items():
-            n = self.store.get_note(nid)
+            n = self.store.get_note(nid) if not exclude or nid not in exclude else None
             if not n:
                 continue
             st = effective_strength(n, half_life_days, now)
@@ -274,19 +274,19 @@ class MemorySystem:
                                     via[nid][0], via[nid][1], st))
         results.sort(key=lambda r: -r.score)
         if rerank and self.reranker is not None and self.reranker.ready and results:
-            results = self._rerank(query, results, k)
+            results = self._rerank(query, results, k, budget)
         results = [r for r in results if r.score >= MIN_RECALL_SCORE][:k]
 
         if reinforce and results:
             self._reinforce(results)
         return results
 
-    def _rerank(self, query: str, results: list[Recalled], k: int) -> list[Recalled]:
+    def _rerank(self, query: str, results: list[Recalled], k: int, budget: float | None = None) -> list[Recalled]:
         """Re-score the best candidates with the cross-encoder, blended with how they were found."""
         # the cross-encoder reads every pair in full, so its cost grows with the pool and the note length:
-        # a fixed pool and the start of each note (where its point is) keep a hook call near 0.2 s
-        pool = results[: max(k, RERANK_POOL)]
-        rel = self.reranker.scores(query, [f"{r.note.title}. {r.note.content}"[:RERANK_CHARS] for r in pool])
+        # a fixed pool and the start of each note (where its point is) keep a hook call near half a second
+        pool = results[: max(k, self.reranker.pool)]
+        rel = self.reranker.scores(query, [f"{r.note.title}. {r.note.content}"[:RERANK_CHARS] for r in pool], budget)
         if not rel:
             return results
         top = max(r.score for r in pool) or 1.0

@@ -48,7 +48,7 @@ def recall(query: str, k: int = 5) -> str:
         return r["error"]
     if not r["notes"]:
         return "Nothing relevant in memory."
-    return "\n\n".join(f"[{n['id']}] {n['title']} ({n['source']}, {n['created'][:10]})\n{n['content']}" for n in r["notes"])
+    return "\n\n".join(f"[{n['id']}] {n['title']} ({n['source']}, {n['created'][:10]}{'' if n.get('reviewed', True) else ', not reviewed by the user'})\n{n['content']}" for n in r["notes"])
 
 
 @server.tool()

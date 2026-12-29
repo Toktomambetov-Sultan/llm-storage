@@ -18,18 +18,20 @@ import numpy as np
 log = logging.getLogger("brain.embed")
 
 # label -> fastembed id, vector size, the similarity above which two notes are worth linking, and
-# above which they say the same thing (each model has its own scale: bge scores everything higher)
+# above which they say the same thing (each model has its own scale: bge scores everything higher).
+# hook_t: the similarity a note needs before the hook adds it on this score alone.
 MODELS = {
-    "all-MiniLM-L6-v2": {"id": "sentence-transformers/all-MiniLM-L6-v2", "dim": 384, "link_t": 0.45, "dup_t": 0.95},
+    "all-MiniLM-L6-v2": {"id": "sentence-transformers/all-MiniLM-L6-v2", "dim": 384, "link_t": 0.45, "dup_t": 0.95, "hook_t": 0.40},
     "bge-small-en-v1.5": {"id": "BAAI/bge-small-en-v1.5", "dim": 384, "link_t": 0.72, "dup_t": 0.97},
-    "paraphrase-multilingual-MiniLM-L12-v2": {"id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "dim": 384, "link_t": 0.55, "dup_t": 0.95},
+    "paraphrase-multilingual-MiniLM-L12-v2": {"id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "dim": 384, "link_t": 0.55, "dup_t": 0.95, "hook_t": 0.54},
     "snowflake-arctic-embed-s": {"id": "snowflake/snowflake-arctic-embed-s", "dim": 384, "link_t": 0.6, "dup_t": 0.96},
 }
 # ONNX runtime starts a thread per core for each model by default, and idle threads keep spinning for a
 # while: the embedder, run just before the re-ranker in every recall, then slowed it from 0.2 s to 1 s.
 # A few threads each are as fast for one query, and leave the cores to each other.
 THREADS = max(1, min(4, os.cpu_count() or 1))
-DEFAULT_MODEL = "all-MiniLM-L6-v2"
+ENGLISH_MODEL = "all-MiniLM-L6-v2"
+DEFAULT_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"     # a prompt in Russian finds a note in English
 
 
 def model_label() -> str:
@@ -138,6 +140,11 @@ class Embedder:
     @property
     def link_threshold(self) -> float:
         return self.info["link_t"] if self._model is not None else 0.3
+
+    @property
+    def hook_threshold(self) -> float | None:
+        """None: no measured limit for this model (the stand-in embedder has another scale)."""
+        return self.info.get("hook_t", self.info["link_t"]) if self._model is not None else None
 
     @property
     def dup_threshold(self) -> float:

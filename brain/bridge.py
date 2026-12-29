@@ -15,8 +15,10 @@ Two things, both over the local HTTP API (/api/agent/*):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,15 +29,13 @@ from .trouble import TroubleSync
 
 SAME_PROJECT_BOOST = 1.35
 MIN_SCORE = 0.25            # below this a note is noise for an agent that did not ask for it
-# The hook adds notes nobody asked for, so it also wants them close in meaning, not just sharing a
-# word: keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt.
-# Cosine similarity (MiniLM) on real prompts: on-topic notes 0.42-0.55, off-topic ones 0.25-0.39.
-HOOK_MIN_VECTOR = 0.40
-HOOK_MIN_VECTOR_SAME_PROJECT = 0.36
-# With the re-ranker loaded the hook keeps notes it judges relevant instead. Measured on 40 questions
-# from the user's own notes and 25 off-topic prompts (python -m brain.retrieval_eval run): at 0.15 the
-# hook found the right note for every question and added nothing to any off-topic prompt.
-HOOK_MIN_RELEVANCE = 0.15
+# The hook adds notes nobody asked for, so they must also be close in meaning, not just share a word:
+# keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt. The re-ranker
+# judges that; when it isn't loaded or takes too long, the embedding similarity does. Each model's limits
+# are measured with `python -m brain.retrieval_eval run` and kept with the model (hook_t in embed, rerank).
+RERANK_BUDGET = 1.4         # seconds; the hook gives up after 2.5 and would then add nothing
+HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
+HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
 NOTE_CHARS = 450
 TICK_SECONDS = 30
 TROUBLE_EVERY = 600                     # seconds between reads of the troubleshooting cases
@@ -148,6 +148,60 @@ class HookUsage:
                 "waiting": len(self.data["pending"])}
 
 
+class Given:
+    """The notes each session already has in its context, so a prompt on the same topic doesn't add them
+    again. A compact drops them from the context: the list starts over when the transcript shows one.
+    A note whose text changed since counts as new."""
+    KEEP = 200
+    MARK = b'"subtype":"compact_boundary"'      # unescaped, so a session that only talks about it doesn't match
+
+    def __init__(self):
+        self.path = config.DATA_DIR / "agent-given.json"
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            self.data = {}                       # transcript path -> {read: bytes looked at, notes: {id: text hash}}
+        self.lock = threading.Lock()
+
+    def notes(self, transcript: str) -> dict[str, str]:
+        with self.lock:
+            s = self.data.get(transcript)
+            if not s:
+                return {}
+            try:
+                with open(transcript, "rb") as f:
+                    f.seek(s["read"])
+                    new = f.read()
+            except OSError:
+                return dict(s["notes"])
+            end = new.rfind(b"\n") + 1            # a line still being written is read next time
+            s["read"] += end
+            if self.MARK in new[:end]:
+                s["notes"] = {}
+            return dict(s["notes"])
+
+    def add(self, transcript: str, notes: list[dict]) -> None:
+        with self.lock:
+            s = self.data.pop(transcript, None)
+            if s is None:
+                try:
+                    s = {"read": Path(transcript).stat().st_size, "notes": {}}
+                except OSError:
+                    s = {"read": 0, "notes": {}}
+            s["notes"].update({n["id"]: text_hash(n["content"]) for n in notes})
+            self.data[transcript] = s            # last used, last dropped
+            for k in list(self.data)[:-self.KEEP]:
+                del self.data[k]
+            try:
+                self.path.write_text(json.dumps(self.data), encoding="utf-8")
+            except OSError:
+                pass
+
+
+def text_hash(s: str) -> str:
+    return hashlib.sha1(s.encode()).hexdigest()[:10]
+
+
 class Bridge:
     def __init__(self, memory, importer):
         self.memory = memory
@@ -158,13 +212,16 @@ class Bridge:
         self.task: asyncio.Task | None = None
         self.trouble = TroubleSync(memory)
         self.usage = HookUsage()
+        self.given = Given()
         self.trouble_last: dict | None = None
         self._trouble_at = 0.0
 
     # ---- recall ----
     def recall(self, query: str, cwd: str = "", k: int = 5, min_score: float = MIN_SCORE,
                strict: bool = False, transcript: str = "") -> dict:
-        """strict (the hook): the prompt is cleaned first, and only notes close in meaning to it count."""
+        """strict (the hook): the prompt is cleaned first, and only notes close in meaning to it count,
+        without those the session already has."""
+        t0 = time.perf_counter()
         s = config.load_settings()
         if strict:
             query = clean_prompt(query)
@@ -172,9 +229,13 @@ class Bridge:
                 return {"project": project_name(cwd) if cwd else "", "notes": [], "context": "", "skipped": "no words to recall against"}
         project = project_name(cwd) if cwd else ""
         k = max(0, min(int(k), 12))
-        hits = self.memory.recall(query[:4000], k * 3, s.hops, s.half_life_days, reinforce=False) if k else []
-        # the thresholds were measured on MiniLM; the offline hash embedder has another scale
-        semantic = strict and not self.memory.embedder.name.startswith("hash")
+        given = self.given.notes(transcript) if strict and transcript else {}
+        have = {i for i, h in given.items() if (n := self.memory.store.get_note(i)) and text_hash(n.content) == h}
+        rr = self.memory.reranker
+        ready = rr is not None and rr.ready
+        hits = self.memory.recall(query[:4000], max(k, rr.pool) if ready else k * 3, s.hops, s.half_life_days, reinforce=False,
+                                  exclude=have, budget=RERANK_BUDGET if strict else None) if k else []
+        close = self.memory.embedder.hook_threshold if strict else None
         judged = strict and any(r.relevance is not None for r in hits)       # the re-ranker scored them
         rows = []
         for r in hits:
@@ -183,16 +244,20 @@ class Bridge:
             if r.note.superseded_by:
                 continue                            # an agent wants the current fact, not its history
             if judged:
-                if (r.relevance or 0) < HOOK_MIN_RELEVANCE:
+                if (r.relevance or 0) < rr.hook_threshold:
                     continue
-            elif semantic and r.vector < (HOOK_MIN_VECTOR_SAME_PROJECT if project and src == project else HOOK_MIN_VECTOR):
+            elif close is not None and r.vector < close:
                 continue
             rows.append((score, src, r))
         rows.sort(key=lambda x: -x[0])
         rows = [x for x in rows if x[0] >= min_score][:k]
         notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind,
-                  "source": src, "created": r.note.created, "score": round(score, 3)} for score, src, r in rows]
-        if strict and transcript and notes:
+                  "source": src, "created": r.note.created, "score": round(score, 3),
+                  "reviewed": r.note.review != "pending"} for score, src, r in rows]
+        if strict:
+            notes = fit(notes)
+        if strict and transcript and notes and time.perf_counter() - t0 < HOOK_DEADLINE:
+            self.given.add(transcript, notes)
             kw = {r.note.id: r.note.keywords for _, _, r in rows}
             self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes])
         self.stats["recalls"] += 1
@@ -201,11 +266,11 @@ class Bridge:
         return {"project": project, "notes": notes, "context": render(notes, project)}
 
     # ---- learn ----
-    def transcript(self, path: str) -> Path:
+    def transcript(self, path: str, must_exist: bool = True) -> Path:
         """Only a top-level session file under the Claude Code projects folder is accepted."""
         p = Path(path).expanduser()
         try:
-            p = p.resolve(strict=True)
+            p = p.resolve(strict=must_exist)
             root = projects_root().resolve(strict=True)
         except OSError:
             raise ValueError("No such transcript.")
@@ -288,16 +353,29 @@ class Bridge:
                 "pending": len(self.pending), "trouble": self.trouble_last, "usage": self.usage.summary(), **self.stats}
 
 
+def clip(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= NOTE_CHARS else text[: NOTE_CHARS - 1].rstrip() + "…"
+
+
+def fit(notes: list[dict]) -> list[dict]:
+    """The best notes that fit in HOOK_CHARS, at least one."""
+    out, size = [], 0
+    for n in notes:
+        size += len(n["title"]) + len(clip(n["content"]))
+        if out and size > HOOK_CHARS:
+            break
+        out.append(n)
+    return out
+
+
 def render(notes: list[dict], project: str) -> str:
     if not notes:
         return ""
     head = ("Brain (long-term memory from earlier sessions) recalled these notes. They may be out of date: "
-            "check anything you act on against the code.")
+            "check anything you act on against the code. \"Not reviewed\": saved automatically, not yet checked by the user.")
     lines = [head]
     for n in notes:
-        text = " ".join(n["content"].split())
-        if len(text) > NOTE_CHARS:
-            text = text[: NOTE_CHARS - 1].rstrip() + "…"
         where = "this project" if project and n["source"] == project else n["source"]
-        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}): {text}")
+        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}{'' if n.get('reviewed', True) else ', not reviewed'}): {clip(n['content'])}")
     return "\n".join(lines)

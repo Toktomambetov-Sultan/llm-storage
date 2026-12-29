@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from . import config
 from . import notes as N
+from . import rerank
 from .evals import Evals, calls_estimate
 from .importer import UPLOAD_MAX, Importer
 from .agent import Agent
@@ -27,6 +28,7 @@ from .bridge import Bridge
 from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
+from .embed import ENGLISH_MODEL
 from .repos import RepoIndex, parse_name
 from .sleep import AutoSleep
 from .store import Store
@@ -52,13 +54,15 @@ def init_state(load_model: bool = True) -> None:
     S.embedder = Embedder(load_model=load_model)
     S.memory = MemorySystem(S.store, S.embedder, config.NOTES_DIR)
     if load_model:
-        from .rerank import Reranker
-        S.memory.reranker = Reranker()       # loads in the background; recall works without it meanwhile
+        S.memory.reranker = rerank.Reranker()       # loads in the background; recall works without it meanwhile
     S.agent = Agent(S.store, S.memory)
     S.evals = Evals(S.embedder, S.agent.llm)
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
-    S.repos = RepoIndex(S.embedder, lambda: S.memory.reranker)
+    # repositories keep the small English models: they are written in English, they hold many times more text,
+    # and a change of model means reading and embedding all of them again
+    code_ranker = rerank.Reranker(model=rerank.ENGLISH_MODEL) if load_model else None
+    S.repos = RepoIndex(Embedder(load_model=load_model, model=ENGLISH_MODEL), lambda: code_ranker)
     S.agent.repos = S.repos
     S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm)
     S.memory.sync()
@@ -606,7 +610,7 @@ def agent_recall(body: RecallIn):
     tr = ""
     if body.hook and body.transcript:
         try:
-            tr = str(S.bridge.transcript(body.transcript))
+            tr = str(S.bridge.transcript(body.transcript, must_exist=False))     # the first prompt comes before the file
         except ValueError:
             tr = ""
     out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, transcript=tr, **kw)

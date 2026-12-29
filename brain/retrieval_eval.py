@@ -33,7 +33,6 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from . import config
-from . import memory as M
 from .embed import MODELS, Embedder
 from .memory import MemorySystem
 from .rerank import Reranker
@@ -346,7 +345,7 @@ def run(only: list[str] | None = None, hops: tuple[int, ...] = (0, 2)) -> None:
             rankers.setdefault(ranker, Reranker(model=ranker))
             wait(rankers[ranker])
             mem.reranker = rankers[ranker]
-        M.RERANK_POOL = pool
+            mem.reranker.pool = pool
         for h in hops:
             res = search(mem, cs, pool, bool(ranker), h)
             ms = sorted(r["ms"] for r in res)
