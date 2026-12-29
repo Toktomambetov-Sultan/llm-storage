@@ -477,7 +477,7 @@ button.danger.is-busy:not(.icon-btn):not([data-busy="icon"])::after { border-col
 /* only the cards in view animate: hundreds of pending animations start late, all at once, and
    keep the page at its first (invisible) frame for seconds */
 .notes-grid > .ncard:nth-child(n+25) { animation: none; }
-.more-sentinel { height: 1px; }
+.more-sentinel { display: flex; justify-content: center; min-height: 1px; margin-top: 14px; }
 .toast.out { animation: toastOut .25s var(--ease) forwards; }
 @keyframes toastOut { to { opacity: 0; transform: translateY(8px) scale(.98); } }
 #vdoc.swap { animation: fadeIn .2s var(--ease); }

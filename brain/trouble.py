@@ -108,7 +108,7 @@ class TroubleSync:
             fresh = n is None
             if fresh:
                 created = (c["created"] + "T00:00:00+00:00") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["created"]) else N.now_iso()
-                n = Note(id=N.new_id(), content="", kind="procedural", created=created, last_accessed=created,
+                n = Note(id=self.memory.fresh_id(), content="", kind="procedural", created=created, last_accessed=created,
                          importance=0.8, source_chat="troubleshooting")
             n.title = c["title"][:120]
             n.content = note_text(c)

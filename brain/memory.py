@@ -16,6 +16,7 @@ recall(): before each reply
 from __future__ import annotations
 
 import functools
+import json
 import math
 import re
 import threading
@@ -37,6 +38,9 @@ from .store import Store
 
 MIN_RECALL_SCORE = 0.12
 SIMILAR_LINK = 0.5        # activation a link made only because two notes are close passes on, next to a reasoned one
+NEAR_MAX = 50             # sleep looks at this many nearest neighbours of a new note
+SIMILAR_MAX = 25          # a note with this many links gets no more only for being close to another
+LIST_MAX = 500
 RERANK_WEIGHT = 0.7
 RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
 
@@ -85,6 +89,13 @@ class Recalled:
         }
 
 
+def strength_sql() -> str:
+    """effective_strength() in SQL, for sorting and filtering without reading every note. Takes one
+    parameter, the half-life in days."""
+    return ("(strength * pow(0.5, max(0.0, coalesce(julianday('now') - julianday(last_accessed), 0)) "
+            "/ max(? * (0.5 + importance), 0.1)))")
+
+
 def _locked(fn):
     """Changes to notes take turns: chats, the importer and sleep can run at the same time, and two
     writers working on the same note would undo each other's change (or, on Windows, fail)."""
@@ -106,49 +117,112 @@ class MemorySystem:
         notes_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------- index ----------------
+    def fresh_id(self) -> str:
+        """An id no note has: a repeated one would write over the older note."""
+        while True:
+            nid = N.new_id()
+            if not self.store.q("SELECT 1 FROM notes WHERE id=?", (nid,)) and not N.note_path(self.notes_dir, nid).exists():
+                return nid
+
     @_locked
     def reindex(self) -> dict:
-        """Rebuild the SQLite index from the markdown files (the source of truth)."""
-        self.store.clear_notes()
-        notes = list(N.iter_notes(self.notes_dir))
-        errors = list(N.iter_notes.last_errors)
-        known = {n.id for n in notes}
-        vecs = self.embedder.embed([self._embed_text(n) for n in notes]) if notes else []
-        for n, v in zip(notes, vecs):
+        """Rebuild the SQLite index from the markdown files (the source of truth). A note whose text is
+        the same keeps its vector: making vectors is the slow part."""
+        known = {nid for nid, _, _ in N.scan(self.notes_dir)}
+        for r in self.store.q("SELECT id FROM notes"):
+            if r["id"] not in known:
+                self.store.delete_note(r["id"])
+        have = set(self.store.q_ids("SELECT id FROM vectors WHERE model=? AND dim=?", (self.embedder.name, self.embedder.dim)))
+        done, part = 0, []
+
+        def flush() -> None:
+            new = [n for n, keep in part if not keep]
+            vecs = iter(self.embedder.embed([self._embed_text(n) for n in new]) if new else [])
+            with self.store.batch():
+                for n, keep in part:
+                    v = None if keep else next(vecs)
+                    self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v), rebuild=True)
+            part.clear()
+
+        for n in N.iter_notes(self.notes_dir):
             n.links = [l for l in n.links if l.id in known]      # drop links to deleted notes
-            self.store.upsert_note(n, v, self.embedder.name_for(v))
-        return {"notes": len(notes), "errors": errors, "embedder": self.embedder.name}
+            old = self.store.get_note(n.id) if n.id in have else None
+            part.append((n, bool(old) and self._embed_text(old) == self._embed_text(n)))
+            done += 1
+            if len(part) >= 256:
+                flush()
+        flush()
+        errors = list(N.iter_notes.last_errors)
+        for name, _ in errors:                                   # what the index still had of an unreadable file
+            self.store.delete_note(name.removesuffix(".md"))
+        self._note_files()
+        return {"notes": done, "errors": errors, "embedder": self.embedder.name}
+
+    def _note_files(self) -> None:
+        with self.store.batch():
+            for nid, _, st in N.scan(self.notes_dir):
+                self.store.set_file(nid, st.st_mtime_ns, st.st_size)
 
     @_locked
     def sync(self) -> dict:
-        """Index changes made to the folder outside the app, and embed with the current model."""
-        on_disk = {p.stem for p in self.notes_dir.glob("n-*.md")}
-        indexed = {r["id"] for r in self.store.q("SELECT id FROM notes")}
-        stale = indexed - on_disk
+        """Index changes made to the folder outside the app: files added, changed or removed. Only those
+        files are read."""
+        on_disk = {nid: (st.st_mtime_ns, st.st_size) for nid, _, st in N.scan(self.notes_dir)}
+        if len(on_disk) > N.FLAT_MAX and not N.is_split(self.notes_dir):
+            N.split_folder(self.notes_dir)
+        indexed = set(self.store.q_ids("SELECT id FROM notes"))
+        seen = {r["id"]: (r["mtime"], r["size"]) for r in self.store.q("SELECT id, mtime, size FROM files")}
+        stale = indexed - on_disk.keys()
         for nid in stale:
             self.store.delete_note(nid)
-        added = 0
-        for nid in sorted(on_disk - indexed):
-            try:
-                n = N.read_note(self.notes_dir, nid)
-            except Exception:  # noqa: BLE001
-                continue
-            v = self.embedder.embed_one(self._embed_text(n))
-            self.store.upsert_note(n, v, self.embedder.name_for(v))
-            added += 1
-        self.reembed_missing()
-        return {"added": added, "removed": len(stale)}
+        added, changed, read, same = 0, 0, [], []
+        for nid in sorted(on_disk):
+            if nid in indexed and nid not in seen:
+                same.append(nid)                       # indexed before files were tracked
+            elif nid not in indexed or seen[nid] != on_disk[nid]:
+                read.append(nid)
+        for i in range(0, len(read), 64):
+            part = []
+            for nid in read[i:i + 64]:
+                try:
+                    part.append(N.read_note(self.notes_dir, nid))
+                except Exception:  # noqa: BLE001
+                    continue
+            old = {n.id: self.store.get_note(n.id) for n in part if n.id in indexed}
+            new = [n for n in part if n.id not in old or self._embed_text(old[n.id]) != self._embed_text(n)]
+            vecs = dict(zip([n.id for n in new], self.embedder.embed([self._embed_text(n) for n in new]) if new else []))
+            with self.store.batch():
+                for n in part:
+                    v = vecs.get(n.id)
+                    self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v))
+                    self.store.set_file(n.id, *on_disk[n.id])
+            added += len(part) - len(old)
+            changed += len(old)
+        if same:
+            with self.store.batch():
+                for nid in same:
+                    self.store.set_file(nid, *on_disk[nid])
+        # not while the model loads (that is done once it is ready), nor if it could not: vectors of the
+        # stand-in would take the place of good ones, and at the next start all would be made again
+        if self.embedder.status in ("ready", "off"):
+            self.reembed_missing()
+        return {"added": added, "changed": changed, "removed": len(stale)}
 
     def reembed_missing(self) -> int:
-        missing = self.store.ids_missing_vectors(self.embedder.name, self.embedder.dim)
-        if not missing:
-            return 0
-        notes = [self.store.get_note(i) for i in missing]
-        notes = [n for n in notes if n]
-        vecs = self.embedder.embed([self._embed_text(n) for n in notes])
-        for n, v in zip(notes, vecs):
-            self.store.upsert_note(n, v, self.embedder.name_for(v))
-        return len(notes)
+        """Vectors for the notes that have none from the current model. Also brings the index into memory."""
+        name, dim, done = self.embedder.name, self.embedder.dim, 0
+        missing = self.store.ids_missing_vectors(name, dim)
+        for i in range(0, len(missing), 64):
+            texts = {n.id: self._embed_text(n) for nid in missing[i:i + 64] if (n := self.store.get_note(nid))}
+            vecs = self.embedder.embed(list(texts.values())) if texts else []
+            with self.lock, self.store.batch():
+                for (nid, text), v in zip(texts.items(), vecs):
+                    now = self.store.get_note(nid)     # it may have been changed or deleted meanwhile
+                    if now and self._embed_text(now) == text:
+                        self.store.set_vector(nid, v, self.embedder.name_for(v))
+                        done += 1
+        self.store.index(name, dim)
+        return done
 
     @staticmethod
     def _embed_text(n: Note | NoteDraft) -> str:
@@ -161,15 +235,18 @@ class MemorySystem:
         n.updated = N.now_iso()
         if scrub(n):                      # every way of saving a note comes through here
             vec, reembed = None, True     # the vector was made from the text with the secret
-        N.write_note(self.notes_dir, n)
         if vec is not None and vec.shape[0] != self.embedder.dim:
             vec = None                    # made by the stand-in embedder before the model was ready
-        if vec is None and not reembed:
-            self.store.upsert_note(n, None, "")
-            return
-        if vec is None:
+        if vec is None and reembed:
             vec = self.embedder.embed_one(self._embed_text(n))
-        self.store.upsert_note(n, vec, self.embedder.name_for(vec))
+        self._write(n, vec)
+
+    def _write(self, n: Note, vec: np.ndarray | None) -> None:
+        """The file, then the index."""
+        st = N.write_note(self.notes_dir, n).stat()
+        with self.store.batch():
+            self.store.upsert_note(n, vec, "" if vec is None else self.embedder.name_for(vec))
+            self.store.set_file(n.id, st.st_mtime_ns, st.st_size)
 
     @_locked
     def delete(self, note_id: str) -> bool:
@@ -181,32 +258,24 @@ class MemorySystem:
             other = self.store.get_note(r["src"])
             if other:
                 other.links = [l for l in other.links if l.id != note_id]
-                self.save(other)
+                self.save(other, reembed=False)
         N.delete_note_file(self.notes_dir, note_id)
         self.store.delete_note(note_id)
         return True
 
     @_locked
     def reset(self) -> None:
-        for p in self.notes_dir.glob("n-*.md"):
+        for _, p, _ in list(N.scan(self.notes_dir)):
             p.unlink()
         self.store.clear_notes()
 
     # ---------------- search primitives ----------------
     def vector_search(self, query_vec: np.ndarray, k: int = 20, exclude: set | None = None) -> list[tuple[str, float]]:
-        ids, mat = self.store.vectors(self.embedder.name, self.embedder.dim)
-        if not ids or mat.shape[1] != query_vec.shape[0]:
+        if query_vec.shape[0] != self.embedder.dim:
             return []
-        sims = mat @ query_vec
-        order = np.argsort(-sims)
-        out = []
-        for i in order:
-            if exclude and ids[i] in exclude:
-                continue
-            out.append((ids[i], float(sims[i])))
-            if len(out) >= k:
-                break
-        return out
+        exclude = exclude or set()
+        hits = self.store.index(self.embedder.name, self.embedder.dim).search(query_vec, k + len(exclude))
+        return [h for h in hits if h[0] not in exclude][:k]
 
     def neighbours(self, text: str, k: int, exclude: set | None = None) -> list[tuple[Note, float]]:
         qv = self.embedder.embed_one(text)
@@ -226,7 +295,7 @@ class MemorySystem:
     def recall(self, query: str, k: int, hops: int, half_life_days: float, reinforce: bool = True,
                rerank: bool = True, exclude: set[str] | None = None, budget: float | None = None) -> list[Recalled]:
         """exclude: notes to leave out (the session already has them). budget: seconds the re-ranker may take."""
-        if k <= 0 or not query.strip() or self.store.note_count() == 0:
+        if k <= 0 or not query.strip() or not self.store.has_notes():
             return []
         now = time.time()
         qv = self.embedder.embed_query(query)
@@ -312,6 +381,10 @@ class MemorySystem:
     @_locked
     def strengthen(self, ids: list[str], together: bool = False) -> None:
         ts = N.now_iso()
+        with self.store.batch():
+            self._strengthen(ids, together, ts)
+
+    def _strengthen(self, ids: list[str], together: bool, ts: str) -> None:
         for i in ids:
             n = self.store.get_note(i)
             if not n:
@@ -323,8 +396,7 @@ class MemorySystem:
                 if l.id in ids:
                     l.weight = min(3.0, l.weight + 0.1)
             scrub(n)
-            N.write_note(self.notes_dir, n)
-            self.store.upsert_note(n, None, self.embedder.name)   # keeps the stored vector
+            self._write(n, None)                                  # keeps the stored vector
 
     # ---------------- memorize ----------------
     async def memorize(self, llm, user: str, assistant: str, chat_id: str, model: str,
@@ -441,7 +513,7 @@ class MemorySystem:
             return events
 
         origin = dict(origin or {})
-        n = Note(id=N.new_id(), content=d.content.strip(), title=d.title.strip()[:120].rstrip(" ,;:-") or d.content[:60],
+        n = Note(id=self.fresh_id(), content=d.content.strip(), title=d.title.strip()[:120].rstrip(" ,;:-") or d.content[:60],
                  kind=d.kind, keywords=[k for k in d.keywords if k][:10], tags=[t for t in d.tags if t][:6],
                  context=d.context.strip(), importance=float(min(max(d.importance, 0.0), 1.0)),
                  source_chat=chat_id, origin=origin)
@@ -514,55 +586,86 @@ class MemorySystem:
         return events, usage
 
     # ---------------- sleep: consolidation and forgetting ----------------
-    @_locked
     def consolidate(self, half_life_days: float) -> dict:
-        """What sleep does: merge near-duplicates, link close notes, let faded notes go quiet."""
-        notes = [n for n in self.store.all_notes() if not n.superseded_by]
-        merged, linked, faded = [], [], []
-        ids, mat = self.store.vectors(self.embedder.name, self.embedder.dim)
-        idx = {nid: i for i, nid in enumerate(ids)}
-        dup_t = self.embedder.dup_threshold
-        link_t = self.link_threshold() + 0.15
-        gone: set[str] = set()
-        order = [n.id for n in notes if n.id in idx]
-        for i, aid in enumerate(order):
-            if aid in gone:
+        """What sleep does: merge near-duplicates, link close notes, let faded notes go quiet.
+
+        Only notes that are new or changed since the last sleep are compared, each with its nearest
+        neighbours: two notes that were compared before would give the same answer again. Comparing
+        does not stop anything else; only the changes themselves take the lock, one at a time."""
+        merged, linked = [], []
+        dup_t, link_t = self.embedder.dup_threshold, self.link_threshold() + 0.15
+        ix = self.store.index(self.embedder.name, self.embedder.dim)
+        live = set(self.store.q_ids("SELECT id FROM notes WHERE superseded_by='' OR superseded_by IS NULL"))
+        self.store.touched.clear()
+        new = [i for i in self.store.q_ids("SELECT id FROM notes WHERE id NOT IN (SELECT id FROM compared) ORDER BY rowid")
+               if i in live and i in ix]
+        pairs: dict[tuple[str, str], float] = {}
+        for a, found in ix.near(new, link_t, NEAR_MAX):
+            for b, sim in found:
+                if b in live:
+                    pairs.setdefault((a, b) if a < b else (b, a), sim)
+        order = sorted(pairs.items(), key=lambda x: (-x[1], x[0]))
+        gone: dict[str, str] = {}                      # merged away -> the note it is in now
+        for (a, b), sim in order:
+            if sim < dup_t:
+                break
+            if a not in gone and b not in gone and (r := self._merge(a, b)):
+                merged.append(r)
+                gone[r["dropped"]] = r["kept"]
+
+        # links, all of a note's at once: it is written one time, however many it gets
+        have: dict[str, int] = {}
+        add: dict[str, list[str]] = {}
+        for (a, b), sim in order:
+            if sim >= dup_t or a in gone or b in gone:
                 continue
-            for bid in order[i + 1:]:
-                if bid in gone or aid in gone:
-                    continue
-                sim = float(mat[idx[aid]] @ mat[idx[bid]])
-                if sim < link_t:
-                    continue
-                # read both again: earlier merges and links in this sleep have changed notes
-                a, b = self.store.get_note(aid), self.store.get_note(bid)
-                if not a or not b:
-                    continue
-                if sim >= dup_t:
-                    keep, drop = (a, b) if a.strength >= b.strength else (b, a)
-                    keep.strength = min(3.0, keep.strength + drop.strength * 0.5)
-                    keep.keywords = list(dict.fromkeys(keep.keywords + drop.keywords))[:10]
-                    keep.tags = list(dict.fromkeys(keep.tags + drop.tags))[:6]
-                    for l in drop.links:
-                        if l.id != keep.id and l.id not in gone:
-                            keep.add_link(l.id, l.why)
-                    keep.links = [l for l in keep.links if l.id != drop.id]
-                    keep.history.append({"at": N.now_iso(), "what": f"absorbed duplicate {drop.id} during sleep",
-                                         "before": drop.content})
-                    self.save(keep)
-                    self.delete(drop.id)
-                    gone.add(drop.id)
-                    merged.append({"kept": keep.id, "dropped": drop.id, "title": keep.title})
-                elif b.id not in a.link_ids():
-                    a.add_link(b.id, "found close during sleep")
-                    b.add_link(a.id, "found close during sleep")
-                    self.save(a, mat[idx[a.id]])        # only links changed: the stored vector still fits
-                    self.save(b, mat[idx[b.id]])
-                    linked.append({"a": a.id, "b": b.id, "a_title": a.title, "b_title": b.title})
-        for n in self.store.all_notes():
-            if effective_strength(n, half_life_days) < 0.1:
-                faded.append({"id": n.id, "title": n.title})
-        return {"merged": merged, "linked": linked, "faded": faded}
+            for i in (a, b):
+                if i not in have:
+                    have[i] = self.store.q("SELECT count(*) n FROM links WHERE src=?", (i,))[0]["n"]
+            if max(have[a], have[b]) >= SIMILAR_MAX or self.store.q("SELECT 1 FROM links WHERE src=? AND dst=?", (a, b)):
+                continue
+            have[a] += 1
+            have[b] += 1
+            add.setdefault(a, []).append(b)
+            add.setdefault(b, []).append(a)
+            linked.append({"a": a, "b": b})
+        for i, others in add.items():
+            with self.lock:
+                n = self.store.get_note(i)
+                if n and any([n.add_link(o, "found close during sleep") for o in others if self.store.titles([o])]):
+                    self.save(n, reembed=False)        # only links changed: the stored vector still fits
+        titles = self.store.titles(add)
+        for l in linked:
+            l["a_title"], l["b_title"] = titles.get(l["a"], ""), titles.get(l["b"], "")
+
+        with self.lock, self.store.batch():            # a note changed since the start is compared next time
+            for i in new:
+                if i not in gone and i not in self.store.touched:
+                    self.store.x("INSERT OR IGNORE INTO compared VALUES(?)", (i,))
+        faded = self.store.q(f"SELECT id, title FROM notes WHERE {strength_sql()} < 0.1", (half_life_days,))
+        # the counts are complete; the lists are for reading, so they stop somewhere
+        return {"merged": merged[:LIST_MAX], "linked": linked[:LIST_MAX], "faded": [dict(r) for r in faded[:LIST_MAX]],
+                "counts": {"merged": len(merged), "linked": len(linked), "faded": len(faded), "compared": len(new)}}
+
+    @_locked
+    def _merge(self, aid: str, bid: str) -> dict | None:
+        # read now: earlier merges in this sleep have changed notes
+        a, b = self.store.get_note(aid), self.store.get_note(bid)
+        if not a or not b or a.superseded_by or b.superseded_by:
+            return None
+        keep, drop = (a, b) if a.strength >= b.strength else (b, a)
+        keep.strength = min(3.0, keep.strength + drop.strength * 0.5)
+        keep.keywords = list(dict.fromkeys(keep.keywords + drop.keywords))[:10]
+        keep.tags = list(dict.fromkeys(keep.tags + drop.tags))[:6]
+        there = self.store.titles([l.id for l in drop.links])
+        for l in drop.links:
+            if l.id != keep.id and l.id in there:
+                keep.add_link(l.id, l.why)
+        keep.links = [l for l in keep.links if l.id != drop.id]
+        keep.history.append({"at": N.now_iso(), "what": f"absorbed duplicate {drop.id} during sleep", "before": drop.content})
+        self.save(keep)
+        self.delete(drop.id)
+        return {"kept": keep.id, "dropped": drop.id, "title": keep.title}
 
     # ---------------- views ----------------
     def note_view(self, n: Note, half_life_days: float) -> dict:
@@ -582,40 +685,63 @@ class MemorySystem:
         newer = self.store.get_note(n.superseded_by)
         return newer.created if newer else ""
 
-    @staticmethod
-    def source_of(n: Note) -> str:
-        """Where a note came from, for filtering: a Claude Code project, claude.ai, or chats here."""
-        o = n.origin or {}
-        if o.get("app") == "sleep":
-            return "Drawn during sleep"
-        if o.get("app") == "troubleshooting":
-            return f"Troubleshooting · {o.get('project') or 'this PC'}"
-        if o.get("app") == "claude-code":
-            return o.get("project") or "Claude Code"
-        if o.get("app") == "claude.ai":
-            p = o.get("project") or ""
-            if p.startswith(("claude.ai", "Claude Design")):
-                return p                       # claude.ai, claude.ai memory, Claude Design · <project>
-            return f"claude.ai · {p}" if p else "claude.ai"
-        return "Chats here"
+    source_of = staticmethod(N.source_of)
 
-    def graph(self, half_life_days: float) -> dict:
-        notes = self.store.all_notes()
-        nodes = [{"id": n.id, "title": n.title, "kind": n.kind, "tags": n.tags,
-                  "strength": round(effective_strength(n, half_life_days), 3),
-                  "superseded": bool(n.superseded_by), "created": n.created, "access_count": n.access_count,
-                  "source": self.source_of(n)}
-                 for n in notes]
-        seen, edges = set(), []
-        known = {n.id for n in notes}
-        for r in self.store.all_links():
-            a, b = r["src"], r["dst"]
-            if a not in known or b not in known:
-                continue
-            key = tuple(sorted((a, b)))
-            if key in seen:
-                continue
-            seen.add(key)
-            edges.append({"source": a, "target": b, "why": r["why"], "weight": round(float(r["weight"] or 1), 2),
-                          "by": r["made_by"] or "model"})
-        return {"nodes": nodes, "edges": edges}
+    def list_notes(self, half_life_days: float, q: str = "", kind: str = "", sort: str = "recent", superseded: bool = True,
+                   limit: int = 60, offset: int = 0) -> tuple[list[Note], int]:
+        """One page of notes, and how many match in all."""
+        where, args = ["1"], []
+        if q.strip():
+            ids = [i for i, _ in self.store.fts(q, 500)]
+            where.append(f"(id IN ({','.join('?' * len(ids))}) OR has_text(?, content, title, tags_text(tags)))")
+            args += [*ids, q.lower()]
+        if kind in N.KINDS:
+            where.append("kind=?")
+            args.append(kind)
+        if not superseded:
+            where.append("superseded_by=''")
+        w = " AND ".join(where)
+        by = {"recent": "created DESC", "strength": f"{strength_sql()} DESC", "accessed": "last_accessed DESC", "title": "title COLLATE NOCASE",
+              "match": "has_text(?, title) DESC, has_text(?, tags_text(tags)) DESC, created DESC",      # q in the title first
+              "links": "(SELECT count(*) FROM links WHERE src=notes.id) DESC"}.get(sort, "created DESC")
+        rows = self.store.q(f"SELECT data FROM notes WHERE {w} ORDER BY {by}, id LIMIT ? OFFSET ?",
+                            (*args, *{"strength": [half_life_days], "match": [q.lower()] * 2}.get(sort, []), limit, offset))
+        total = self.store.q(f"SELECT count(*) n FROM notes WHERE {w}", args)[0]["n"]
+        return [Note.from_dict(json.loads(r["data"])) for r in rows], total
+
+    def graph(self, half_life_days: float, limit: int = 1500, source: str = "", around: str = "") -> dict:
+        """Notes and links to draw. More than `limit` notes cannot be read on a screen or laid out in time,
+        so of a larger memory it is the best linked and strongest ones; `around` a note: it and what is near it."""
+        total = self.store.note_count()
+        if around:
+            ids, edge = [around], [around]
+            for _ in range(2):
+                nxt = dict.fromkeys(o for i in edge for r in self.store.links_of(i) for o in (r["src"], r["dst"]))
+                have = set(ids)
+                edge = [i for i in nxt if i not in have][: max(0, limit - len(ids))]
+                ids += edge
+        else:
+            w, args = ("WHERE source=?", [source]) if source else ("", [])
+            # the inner strength: 0..3; a note with 10 links counts about 3 times one with none
+            ids = self.store.q_ids(
+                f"SELECT id FROM notes LEFT JOIN (SELECT src, count(*) n FROM links GROUP BY src) d ON d.src=notes.id {w} "
+                f"ORDER BY {strength_sql()} * (1 + ln(1 + coalesce(d.n, 0))) * (CASE WHEN superseded_by='' THEN 1 ELSE 0.35 END) DESC, id LIMIT ?",
+                (*args, half_life_days, limit))
+        nodes, edges, seen, known = [], [], set(), set(ids)
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            marks = ",".join("?" * len(part))
+            for r in self.store.q(f"SELECT id, title, kind, tags, superseded_by, created, access_count, source, {strength_sql()} s "
+                                  f"FROM notes WHERE id IN ({marks})", (half_life_days, *part)):
+                nodes.append({"id": r["id"], "title": r["title"], "kind": r["kind"], "tags": json.loads(r["tags"] or "[]"),
+                              "strength": round(r["s"], 3), "superseded": bool(r["superseded_by"]), "created": r["created"],
+                              "access_count": r["access_count"], "source": r["source"]})
+            for r in self.store.q(f"SELECT src, dst, why, weight, made_by FROM links WHERE src IN ({marks})", part):
+                key = tuple(sorted((r["src"], r["dst"])))
+                if r["dst"] not in known or key in seen:
+                    continue
+                seen.add(key)
+                edges.append({"source": r["src"], "target": r["dst"], "why": r["why"], "weight": round(float(r["weight"] or 1), 2),
+                              "by": r["made_by"] or "model"})
+        sources = [[r["source"], r["n"]] for r in self.store.q("SELECT source, count(*) n FROM notes GROUP BY source ORDER BY n DESC")]
+        return {"nodes": nodes, "edges": edges, "total": total, "sources": sources}

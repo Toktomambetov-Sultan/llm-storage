@@ -46,6 +46,8 @@ import numpy as np
 
 from . import config
 from .importer import SECRETS
+from .store import rare_words
+from .vectors import VectorIndex
 
 log = logging.getLogger("brain.repos")
 
@@ -251,6 +253,8 @@ def why_skip(path: str, size: int = 0) -> str:
 
 
 # ---------------- the index ----------------
+WORD_BUDGET = 300_000         # see store.rare_words: code has many pieces with the same common words
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS repos(name TEXT PRIMARY KEY, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY, repo TEXT, kind TEXT, ref TEXT, title TEXT, url TEXT,
@@ -307,8 +311,7 @@ class RepoIndex:
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
         self._relink()
-        self._cache = None                    # (embedder, chunk ids, doc ids, matrix)
-        self._stale, self._loaded = True, 0.0
+        self._vecs: tuple | None = None       # (embedder's name, VectorIndex): piece id -> vector, grouped by document
         self.job: dict | None = None
         self.task: asyncio.Task | None = None
         self.timer: asyncio.Task | None = None
@@ -677,6 +680,7 @@ class RepoIndex:
         with self.lock:
             self.db.execute("BEGIN")
             try:
+                put = []
                 if old:
                     self._forget_doc(old[0]["id"])
                 doc = self.db.execute("INSERT INTO docs(repo,kind,ref,title,url,date,state,hash,model,text) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -686,11 +690,14 @@ class RepoIndex:
                     cid = self.db.execute("INSERT INTO chunks(doc,a,b,text,vec) VALUES(?,?,?,?,?)",
                                           (doc, a, b, t, np.asarray(v, dtype=np.float32).tobytes())).lastrowid
                     self.db.execute("INSERT INTO chunks_fts(rowid,head,text) VALUES(?,?,?)", (cid, head, f"{t}\n{CAMEL.sub(' ', t)}"))
+                    put.append(cid)
                 self.db.execute("COMMIT")
             except BaseException:
                 self.db.execute("ROLLBACK")
+                self._vecs = None
                 raise
-            self._stale = True
+            if self._vecs and put:
+                self._vecs[1].put_many(put, np.stack([np.asarray(v, dtype=np.float32) for v in vecs]), [doc] * len(put))
         if self.job:
             self.job["changed"] += 1
         return True
@@ -705,6 +712,9 @@ class RepoIndex:
         return [have[c[2]] for c in cs]
 
     def _forget_doc(self, doc: int) -> None:
+        if self._vecs:
+            for (c,) in self.db.execute("SELECT id FROM chunks WHERE doc=?", (doc,)).fetchall():
+                self._vecs[1].remove(c)
         self.db.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE doc=?)", (doc,))
         self.db.execute("DELETE FROM chunks WHERE doc=?", (doc,))
         self.db.execute("DELETE FROM links WHERE doc=?", (doc,))
@@ -714,7 +724,6 @@ class RepoIndex:
         with self.lock:
             for r in self.q("SELECT id FROM docs WHERE repo=? AND kind=? AND ref=?", repo, kind, ref):
                 self._forget_doc(r["id"])
-            self._stale = True
 
     def remove(self, repo: str) -> bool:
         if not self.q("SELECT 1 FROM repos WHERE name=?", repo):
@@ -727,7 +736,7 @@ class RepoIndex:
             self.db.execute("DELETE FROM docs WHERE repo=?", (repo,))
             self.db.execute("DELETE FROM repos WHERE name=?", (repo,))
             self.db.execute("COMMIT")
-            self._stale = True
+            self._vecs = None
 
         def writable(fn, path, _):                         # git marks its object files read-only
             Path(path).chmod(0o600)
@@ -736,17 +745,18 @@ class RepoIndex:
         return True
 
     # ---- search ----
-    def _matrix(self):
+    def _index(self) -> VectorIndex:
+        """The vectors of all pieces, in memory: read once, then changed in place as files change."""
         with self.lock:
-            # while a repository is being read every file changes the index: then once a minute is enough
-            if (self._cache is None or self._cache[0] != self.embedder.name
-                    or (self._stale and (not self.running() or time.time() - self._loaded > 60))):
-                rows = self.db.execute("SELECT c.id, c.doc, c.vec FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.model=?",
-                                       (self.embedder.name,)).fetchall()
-                mat = np.frombuffer(b"".join(r["vec"] for r in rows), dtype=np.float32).reshape(len(rows), -1) if rows else np.zeros((0, 1))
-                self._cache = (self.embedder.name, np.array([r["id"] for r in rows]), np.array([r["doc"] for r in rows]), mat)
-                self._stale, self._loaded = False, time.time()
-            return self._cache
+            name = self.embedder.name
+            if not self._vecs or self._vecs[0] != name:
+                n = self.db.execute("SELECT count(*) FROM chunks").fetchone()[0]
+                ix = VectorIndex(self.embedder.dim, n + n // 20 + 1024)
+                cur = self.db.execute("SELECT c.id, c.doc, c.vec FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.model=?", (name,))
+                while rows := cur.fetchmany(10_000):
+                    ix.put_many([r[0] for r in rows], np.frombuffer(b"".join(r[2] for r in rows), dtype=np.float32).reshape(-1, ix.dim), [r[1] for r in rows])
+                self._vecs = (name, ix)
+            return self._vecs[1]
 
     def search(self, query: str, repo: str = "", kind: str = "", k: int = 8) -> list[dict]:
         """The best pieces for a question: by meaning and by words, merged, then re-ranked. At most two
@@ -754,36 +764,44 @@ class RepoIndex:
         query = query.strip()[:2000]
         if not query or not self.q("SELECT 1 FROM docs LIMIT 1"):
             return []
-        docs = {r["id"]: r for r in self.q("SELECT id, repo, kind, ref, title, url, date, state FROM docs")}
-        kinds = {x.strip() for x in kind.split(",") if x.strip()}
-        ok = {i for i, d in docs.items() if (not repo or d["repo"] == repo or d["repo"].split("/")[1] == repo) and (not kinds or d["kind"] in kinds)}
+        where, args = [], []                               # the filter, on docs
+        if repo:
+            where.append("(repo=? OR substr(repo, instr(repo, '/') + 1)=?)")
+            args += [repo, repo]
+        if kinds := sorted({x.strip() for x in kind.split(",") if x.strip()}):
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += kinds
+        cond = " AND ".join(where) or "1"
+        ok = [r["id"] for r in self.q(f"SELECT id FROM docs WHERE {cond}", *args)] if where else None      # None: all
+        if ok == []:
+            return []
         rank: dict[int, float] = {}
         sim: dict[int, float] = {}
-        _, ids, dids, mat = self._matrix()
-        if len(ids):
-            s = mat @ self.embedder.embed_query(query)
-            if len(ok) < len(docs):
-                s = np.where(np.isin(dids, list(ok)), s, -1)
-            for r, i in enumerate(np.argsort(-s)[:40]):
-                if s[i] > 0:
-                    rank[int(ids[i])] = 1 / (30 + r)
-                    sim[int(ids[i])] = float(s[i])
+        for r, (c, s) in enumerate(self._index().search(self.embedder.embed_query(query), 40, ok)):
+            if s > 0:
+                rank[c] = 1 / (30 + r)
+                sim[c] = s
         from .embed import content_words
         words = [w.replace('"', "") for w in dict.fromkeys(content_words(CAMEL.sub(" ", query)) + content_words(query))][:24]
-        if words and ok:
+        with self.lock:
+            words = rare_words(self.db, "chunks_fts", words, WORD_BUDGET)
+        if words:
             # "+rowid": match the words first, then filter; without it SQLite looks up every allowed piece one by one
-            only = "" if len(ok) == len(docs) else f" AND +rowid IN (SELECT id FROM chunks WHERE doc IN ({','.join(map(str, ok))}))"
+            only = f" AND +rowid IN (SELECT id FROM chunks WHERE doc IN (SELECT id FROM docs WHERE {cond}))" if where else ""
             rows = self.q(f"SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?{only} ORDER BY bm25(chunks_fts, 4.0, 1.0) LIMIT 40",
-                          " OR ".join(f'"{w}"' for w in words))
+                          " OR ".join(f'"{w}"' for w in words), *args)
             for r, x in enumerate(rows):
                 rank[x["rowid"]] = rank.get(x["rowid"], 0) + 1 / (30 + r)
         named = {m.group(2): (m.group(1) or "").lower() for m in REF.finditer(query)}
-        first = [i for i in ok if docs[i]["ref"] in named and docs[i]["kind"] in
-                 (("issue",) if named[docs[i]["ref"]] == "issue" else ("pr",) if named[docs[i]["ref"]] else ("pr", "issue"))]
+        first = []
+        for ref, what in named.items():
+            for r in self.q(f"SELECT id FROM docs WHERE kind IN (?,?) AND ref=? AND {cond}",
+                            *(("issue", "issue") if what == "issue" else ("pr", "pr") if what else ("pr", "issue")), ref, *args):
+                first.append(r["id"])
         low = query.lower()                                # a branch by its name; one like "dev" only next to the word "branch"
-        first += [i for i in ok if docs[i]["kind"] == "branch" and docs[i]["ref"].lower() in low
-                  and (re.search(r"[/_\d-]", docs[i]["ref"]) or "branch" in low)
-                  and re.search(rf"(?<![\w/.-]){re.escape(docs[i]['ref'].lower())}(?![\w/-])", low)]
+        first += [b["id"] for b in self.q(f"SELECT id, ref FROM docs WHERE kind='branch' AND instr(?, lower(ref)) AND {cond}", low, *args)
+                  if (re.search(r"[/_\d-]", b["ref"]) or "branch" in low)
+                  and re.search(rf"(?<![\w/.-]){re.escape(b['ref'].lower())}(?![\w/-])", low)]
         for d in first:
             for c in self.q("SELECT id FROM chunks WHERE doc=? ORDER BY id LIMIT 1", d):
                 rank[c["id"]] = 1.0
@@ -791,6 +809,8 @@ class RepoIndex:
             return []
         top = sorted(rank, key=lambda c: -rank[c])[:24]
         rows = {r["id"]: r for r in self.q(f"SELECT id, doc, a, b, text FROM chunks WHERE id IN ({','.join(map(str, top))})")}
+        docs = {r["id"]: r for r in self.q("SELECT id, repo, kind, ref, title, url, date, state FROM docs "
+                                           f"WHERE id IN ({','.join(str(r['doc']) for r in rows.values())})")}
         top = [c for c in top if c in rows and rows[c]["doc"] in docs]     # a sync may have replaced some meanwhile
         if not top:
             return []

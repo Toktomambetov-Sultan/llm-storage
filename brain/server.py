@@ -339,24 +339,11 @@ def delete_message(cid: str, mid: str):
 
 # ---------------- memory ----------------
 @app.get("/api/memory/notes")
-def list_notes(q: str = "", kind: str = "", sort: str = "recent", include_superseded: bool = True):
-    s = config.load_settings()
-    notes = S.store.all_notes()
-    if q.strip():
-        ids = {i for i, _ in S.store.fts(q, 500)}
-        ql = q.lower()
-        notes = [n for n in notes if n.id in ids or ql in n.content.lower() or ql in n.title.lower()
-                 or any(ql in t.lower() for t in n.tags)]
-    if kind in N.KINDS:
-        notes = [n for n in notes if n.kind == kind]
-    if not include_superseded:
-        notes = [n for n in notes if not n.superseded_by]
-    views = [S.memory.note_view(n, s.half_life_days) for n in notes]
-    key = {"recent": lambda v: v["created"], "strength": lambda v: v["effective_strength"],
-           "accessed": lambda v: v["last_accessed"], "links": lambda v: len(v["links"]),
-           "title": lambda v: v["title"].lower()}.get(sort, lambda v: v["created"])
-    views.sort(key=key, reverse=sort != "title")
-    return {"notes": views, "total": S.store.note_count()}
+def list_notes(q: str = "", kind: str = "", sort: str = "recent", include_superseded: bool = True, limit: int = 60, offset: int = 0):
+    """One page of notes. total: all there are; matched: how many fit the search and filters."""
+    hl = config.load_settings().half_life_days
+    notes, matched = S.memory.list_notes(hl, q[:500], kind, sort, include_superseded, min(max(limit, 1), 500), max(offset, 0))
+    return {"notes": [S.memory.note_view(n, hl) for n in notes], "matched": matched, "total": S.store.note_count()}
 
 
 @app.get("/api/memory/notes/{nid}")
@@ -364,9 +351,9 @@ def get_note(nid: str):
     s = config.load_settings()
     n = note_or_404(nid)
     v = S.memory.note_view(n, s.half_life_days)
-    titles = {r["id"]: r["title"] for r in S.store.q("SELECT id, title FROM notes")}
-    v["links"] = [{**l, "title": titles.get(l["id"], "(deleted)")} for l in v["links"]]
     back = S.store.q("SELECT src, why FROM links WHERE dst=?", (nid,))
+    titles = S.store.titles({l["id"] for l in v["links"]} | {r["src"] for r in back})
+    v["links"] = [{**l, "title": titles.get(l["id"], "(deleted)")} for l in v["links"]]
     mine = {l["id"] for l in v["links"]}
     v["backlinks"] = [{"id": r["src"], "why": r["why"], "title": titles.get(r["src"], "")} for r in back if r["src"] not in mine]
     try:
@@ -479,8 +466,10 @@ def sleep_state():
 
 
 @app.get("/api/memory/graph")
-def graph():
-    return S.memory.graph(config.load_settings().half_life_days)
+def graph(limit: int = 1500, source: str = "", around: str = ""):
+    if around:
+        note_or_404(around)
+    return S.memory.graph(config.load_settings().half_life_days, min(max(limit, 1), 5000), source, around)
 
 
 class SearchIn(BaseModel):
@@ -789,7 +778,7 @@ def metrics():
 
     return {"all": agg(turns), "memory_on": agg([t for t in turns if t["memory_on"]]),
             "memory_off": agg([t for t in turns if not t["memory_on"]]), "turns": turns[:200],
-            "notes": S.store.note_count(), "links": len(S.store.all_links()) // 2}
+            "notes": S.store.note_count(), "links": S.store.q("SELECT count(*) n FROM links")[0]["n"] // 2}
 
 
 @app.delete("/api/metrics")

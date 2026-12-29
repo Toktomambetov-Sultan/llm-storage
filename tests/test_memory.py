@@ -129,7 +129,7 @@ def test_sync_picks_up_notes_added_and_removed_outside_the_app(mem):
     first = mem.store.all_notes()[0]
     (mem.notes_dir / f"{first.id}.md").unlink()
     r = mem.sync()
-    assert r == {"added": 1, "removed": 1}
+    assert r == {"added": 1, "changed": 0, "removed": 1}
     assert mem.store.get_note(n.id)
 
 

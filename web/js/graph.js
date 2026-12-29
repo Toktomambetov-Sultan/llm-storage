@@ -1,6 +1,7 @@
 // The knowledge graph: notes as nodes (colour = kind, project or topic; size = strength), links as edges
 // (thickness = weight, dashed = made only because two notes read alike). The most linked notes are always named. Force layout on a canvas; drag nodes, pan, wheel/pinch zoom, hover for
-// details, click to open. Notes recalled in the latest turn pulse.
+// details, click to open. Notes recalled in the latest turn pulse. Of a large memory only the best linked and
+// strongest notes are drawn; opening one, or finding one by name, brings in the notes around it.
 const HUBS = 10;            // this many of the most linked notes keep their name at any zoom
 const GROUPS = 6;           // colours for the largest projects or topics; more could not be told apart, so the rest is "Other"
 const bare = s => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -44,7 +45,7 @@ const GraphPage = {
     $('#gsearch').oninput = e => { this.q = e.target.value.trim().toLowerCase(); this.focusSearch(); };
     $('#gfit').onclick = () => this.fit(true);
     $('#grefresh').onclick = () => App.busy($('#grefresh'), () => this.load());
-    $('#gsource').onchange = e => { this.src = e.target.value; this.build(true); };
+    $('#gsource').onchange = e => { this.src = e.target.value; this.part ? this.load(true) : this.build(true); };
     this.size();
     this.load();
     this.running = true;
@@ -77,29 +78,31 @@ const GraphPage = {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   },
 
-  async load() {
+  async load(refit) {
     let g;
+    const seq = this._seq = (this._seq || 0) + 1;
     const ov = $('#gload');
-    try { g = await App.api('GET', '/api/memory/graph'); }
+    // a memory drawn in part is asked for one source at a time, so a small project is drawn whole
+    const src = this.part && this.src ? `?source=${encodeURIComponent(this.src)}` : '';
+    try { g = await App.api('GET', '/api/memory/graph' + src); }
     catch (e) { if (ov) ov.remove(); return App.flash(e.message, { bad: true }); }
-    if (!this.el || !document.contains(this.cv)) return;
+    if (seq !== this._seq || !this.el || !document.contains(this.cv)) return;
     if (ov && g.nodes.length > 60) {
       // the first layout runs synchronously: say what is happening and let that paint first
       $('#gload-t').textContent = `Laying out ${g.nodes.length} notes and ${g.edges.length} links…`;
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     }
     this.g = g;
-    this._n = g.nodes.length;
+    this._n = g.total;
+    this.part = src ? true : g.nodes.length < g.total;
     // sources: imported projects, claude.ai and chats here. Too many for colours to tell apart,
     // so they are a filter instead
-    const counts = {};
-    g.nodes.forEach(n => { counts[n.source] = (counts[n.source] || 0) + 1; });
-    const srcs = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    if (this.src && !counts[this.src]) this.src = '';
+    const srcs = g.sources;
+    if (this.src && !srcs.some(s => s[0] === this.src)) { this.src = ''; if (src) return this.load(true); }
     const sel = $('#gsource');
     sel.hidden = srcs.length < 2;
-    sel.innerHTML = `<option value="">All sources (${g.nodes.length})</option>` + srcs.map(([s, c]) => `<option value="${esc(s)}"${s === this.src ? ' selected' : ''}>${esc(s)} (${c})</option>`).join('');
-    this.build(false);
+    sel.innerHTML = `<option value="">All sources (${g.total})</option>` + srcs.map(([s, c]) => `<option value="${esc(s)}"${s === this.src ? ' selected' : ''}>${esc(s)} (${c})</option>`).join('');
+    this.build(!!refit);
     if (ov) { ov.classList.add('gone'); setTimeout(() => ov.remove(), 400); }
   },
 
@@ -154,9 +157,19 @@ const GraphPage = {
     this.group();
     const keep = this.src ? new Set(g.nodes.filter(n => n.source === this.src).map(n => n.id)) : null;
     const old = refit ? {} : this.byId;
+    const drawn = Object.keys(old).length > 0;
+    // a note that was not drawn before starts next to one it is linked to
+    const near = {};
+    if (drawn) g.edges.forEach(e => {
+      if (old[e.source] && !old[e.target]) near[e.target] = old[e.source];
+      if (old[e.target] && !old[e.source]) near[e.source] = old[e.target];
+    });
+    // and notes that came in with none of their links drawn start together, at the edge
+    const edge = { x: 30 * Math.sqrt(g.nodes.length) + 120, y: 0 };
     this.nodes = g.nodes.filter(n => !keep || keep.has(n.id)).map((n, i) => {
-      const o = old[n.id];
       const a = i * 2.399963;  // golden-angle spiral start
+      const by = near[n.id] || (drawn && !old[n.id] ? edge : null);
+      const o = old[n.id] || (by && { x: by.x + Math.cos(a) * 60, y: by.y + Math.sin(a) * 60 });
       const rr = 30 * Math.sqrt(i + 1);
       return { ...n, x: o ? o.x : Math.cos(a) * rr, y: o ? o.y : Math.sin(a) * rr, vx: 0, vy: 0, r: 6 + Math.min(2, n.strength) * 4 };
     });
@@ -165,11 +178,15 @@ const GraphPage = {
     this.deg = {};
     this.edges.forEach(e => { this.deg[e.source] = (this.deg[e.source] || 0) + 1; this.deg[e.target] = (this.deg[e.target] || 0) + 1; });
     this.findHubs();
-    $('#gcount').textContent = `${this.nodes.length} note${this.nodes.length === 1 ? '' : 's'} · ${this.edges.length} link${this.edges.length === 1 ? '' : 's'}`;
+    const num = x => x.toLocaleString('en-US');
+    const all = this.src ? (g.sources.find(s => s[0] === this.src) || [0, 0])[1] : g.total;
+    const c = $('#gcount');
+    c.textContent = `${num(this.nodes.length)}${this.nodes.length < all ? ` of ${num(all)}` : ''} note${all === 1 ? '' : 's'} · ${num(this.edges.length)} link${this.edges.length === 1 ? '' : 's'}`;
+    c.title = this.nodes.length < all ? 'The best linked and strongest notes. Open a note, or find one by name, to bring in the ones around it.' : '';
     $('#gempty').hidden = this.nodes.length > 0;
     this.hover = null;
     this.alpha = 1;
-    if (!Object.keys(old).length) { for (let i = 0; i < 120; i++) this.tick(true); this.fit(false); }
+    if (!drawn) { for (let i = 0; i < 120; i++) this.tick(true); this.fit(false); }
   },
 
   tick(fast) {
@@ -240,10 +257,43 @@ const GraphPage = {
     requestAnimationFrame(step);
   },
 
+  // Bring in a note and what is linked to it, when only a part of the memory is drawn.
+  async around(id) {
+    if (!this.part) return;
+    let more;
+    const g = this.g;
+    try { more = await App.api('GET', `/api/memory/graph?limit=60&around=${encodeURIComponent(id)}`); }
+    catch { return; }
+    if (g !== this.g || !document.contains(this.cv)) return;         // reloaded meanwhile
+    const have = new Set(g.nodes.map(n => n.id)), key = e => [e.source, e.target].sort().join();
+    const links = new Set(g.edges.map(key));
+    const nodes = more.nodes.filter(n => !have.has(n.id) && (!this.src || n.source === this.src));
+    const edges = more.edges.filter(e => !links.has(key(e)));
+    if (!nodes.length && !edges.length) return;
+    g.nodes.push(...nodes); g.edges.push(...edges);
+    this.build(false);
+    this.alpha = 0.3;
+    for (let i = 0; i < 40; i++) this.tick(true);        // settle at once: a note just searched for must not drift away
+    this.alpha = 0;
+  },
+
   focusSearch() {
+    clearTimeout(this._find);
     if (!this.q) return;
     const n = this.nodes.find(n => n.title.toLowerCase().includes(this.q) || n.tags.some(t => t.toLowerCase().includes(this.q)));
-    if (!n) return;
+    if (!n) {
+      if (this.part) this._find = setTimeout(async () => {           // not drawn: look in the whole memory
+        const q = this.q;
+        try {
+          const hit = (await App.api('GET', `/api/memory/notes?sort=match&limit=5&q=${encodeURIComponent(q)}`)).notes
+            .find(x => (x.title.toLowerCase().includes(q) || x.tags.some(t => t.toLowerCase().includes(q))));
+          if (!hit || q !== this.q) return;
+          await this.around(hit.id);
+          if (q === this.q && this.byId[hit.id]) this.focusSearch();
+        } catch { /* the list on the Memory page shows what went wrong */ }
+      }, 300);
+      return;
+    }
     const k = Math.max(this.view.k, 1.2);
     this.view = { k, x: this.w / 2 - n.x * k, y: this.h / 2 - n.y * k };
   },
@@ -303,7 +353,7 @@ const GraphPage = {
       pointers.delete(e.pointerId);
       if (pointers.size < 2) this.pinch = null;
       cv.classList.remove('dragging');
-      if (this.drag && !this.drag.moved && this.drag.node) NoteView.open(this.drag.node.id);
+      if (this.drag && !this.drag.moved && this.drag.node) { NoteView.open(this.drag.node.id); this.around(this.drag.node.id); }
       this.drag = null;
     };
     cv.addEventListener('pointerup', up);

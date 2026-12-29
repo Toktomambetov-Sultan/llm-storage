@@ -11,11 +11,13 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
-from .notes import Note, link_origin
+from .notes import Note, link_origin, source_of
+from .vectors import VectorIndex
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -26,6 +28,9 @@ CREATE TABLE IF NOT EXISTS notes(
   data TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, content, context, keywords, tags,
   tokenize='porter unicode61');
+CREATE TABLE IF NOT EXISTS fts_rows(id TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, mtime INTEGER, size INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS compared(id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, model TEXT, dim INTEGER, vec BLOB);
 CREATE TABLE IF NOT EXISTS links(src TEXT, dst TEXT, why TEXT, weight REAL, made_by TEXT, PRIMARY KEY(src, dst));
 CREATE INDEX IF NOT EXISTS links_dst ON links(dst);
@@ -45,8 +50,45 @@ CREATE TABLE IF NOT EXISTS turns(
 """
 
 
+# the notes table: a note's own fields, then "source" (added later, so always the last column)
+NOTE_COLS = "id,title,kind,content,context,keywords,tags,created,updated,last_accessed,access_count,strength,importance,source_chat,superseded_by,data,source"
+# keyword search: when the words of a question are in more entries than this together, the most common are left out
+FTS_BUDGET = 50_000
+
+
 def _now() -> float:
     return time.time()
+
+
+def has_text(q: str, *texts) -> bool:
+    """For SQL: one of the texts contains q (lower case, in any alphabet; SQLite's own only knows a-z)."""
+    return any(q in (t or "").lower() for t in texts)
+
+
+def rare_words(db: sqlite3.Connection, table: str, words: list[str], budget: int = FTS_BUDGET, keep: int = 3) -> list[str]:
+    """The words worth searching for in a large full-text index. Ranking reads every entry that has any of the
+    words, and a word that is in a tenth of a million notes says little about any of them. So: the rarest
+    words, as many as fit the budget and at least `keep`. In a small index that is all of them."""
+    size = db.execute(f"SELECT max(id) FROM {table}_docsize").fetchone()[0] or 0
+    if size <= budget or len(words) <= keep:
+        return words
+    db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS temp.{table}_words USING fts5vocab('main', '{table}', 'row')")
+    db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.stems USING fts5(w, tokenize='porter unicode61')")
+    db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.stem_of USING fts5vocab('temp', 'stems', 'instance')")
+    db.execute("DELETE FROM temp.stems")
+    db.executemany("INSERT INTO temp.stems(rowid, w) VALUES(?,?)", list(enumerate(words, 1)))
+    count: dict[int, int] = {}
+    for i, term in db.execute("SELECT doc, term FROM temp.stem_of").fetchall():
+        r = db.execute(f"SELECT doc FROM temp.{table}_words WHERE term=?", (term,)).fetchone()
+        n = r[0] if r else 0
+        count[i] = min(count.get(i, n), n)            # a word the index splits in two is as rare as its rarest part
+    out, total = [], 0
+    for i in sorted((i for i in count if count[i]), key=count.get):
+        if len(out) >= keep and total + count[i] > budget:
+            break
+        out.append(words[i - 1])
+        total += count[i]
+    return out
 
 
 class Store:
@@ -55,8 +97,11 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
-        self._vgen = 0                    # bumped whenever a vector is written or removed
-        self._vcache = None               # ((model, dim, gen), ids, matrix)
+        self._index: tuple | None = None         # ((model, dim), VectorIndex)
+        self._batch = 0                          # depth of batch()
+        self.touched: set[str] = set()           # notes whose vector changed; sleep empties it when it starts
+        self.db.create_function("tags_text", 1, lambda t: "\n".join(json.loads(t or "[]")), deterministic=True)
+        self.db.create_function("has_text", -1, has_text, deterministic=True)
         with self.lock:
             self.db.executescript(SCHEMA)
             if "made_by" not in [r["name"] for r in self.db.execute("PRAGMA table_info(links)")]:
@@ -66,59 +111,117 @@ class Store:
                                      self.db.execute("SELECT src, dst, why FROM links").fetchall()])
             if "cache_write_tokens" not in [r["name"] for r in self.db.execute("PRAGMA table_info(turns)")]:
                 self.db.execute("ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER")
+            self._upgrade()
+
+    def _upgrade(self) -> None:
+        """Bring the index of an earlier version up to date."""
+        with self.batch():
+            if "source" not in [r["name"] for r in self.db.execute("PRAGMA table_info(notes)")]:
+                self.db.execute("ALTER TABLE notes ADD COLUMN source TEXT")
+                for (nid,) in self.db.execute("SELECT id FROM notes").fetchall():
+                    self.db.execute("UPDATE notes SET source=? WHERE id=?", (source_of(self.get_note(nid)), nid))
+            if not self.db.execute("SELECT 1 FROM fts_rows LIMIT 1").fetchone():
+                self.db.execute("INSERT OR REPLACE INTO fts_rows SELECT id, rowid FROM notes_fts")
+            for col in ("created", "last_accessed", "source"):
+                self.db.execute(f"CREATE INDEX IF NOT EXISTS notes_{col} ON notes({col})")
+
+    @contextmanager
+    def batch(self):
+        """Several writes as one transaction: all of them or none, and one wait for the disk."""
+        with self.lock:
+            if self._batch:                      # inside another batch: that one commits
+                self._batch += 1
+                try:
+                    yield
+                finally:
+                    self._batch -= 1
+                return
+            self.db.execute("BEGIN")
+            self._batch = 1
+            try:
+                yield
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                self._index = None               # it may hold vectors that were rolled back
+                raise
+            finally:
+                self._batch = 0
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:
             return self.db.execute(sql, args).fetchall()
 
+    def q_ids(self, sql: str, args=()) -> list[str]:
+        with self.lock:
+            return [r[0] for r in self.db.execute(sql, args)]
+
     def x(self, sql: str, args=()) -> None:
         with self.lock:
             if "vectors" in sql.lower():
-                self._vgen += 1
+                self._index = None
             self.db.execute(sql, args)
 
     # ---------------- notes index ----------------
-    def upsert_note(self, n: Note, vec: np.ndarray | None, model: str) -> None:
-        with self.lock:
-            self.db.execute("BEGIN")
-            try:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO notes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (n.id, n.title, n.kind, n.content, n.context, json.dumps(n.keywords), json.dumps(n.tags),
-                     n.created, n.updated, n.last_accessed, n.access_count, n.strength, n.importance,
-                     n.source_chat, n.superseded_by, json.dumps(n.to_dict())),
-                )
-                self.db.execute("DELETE FROM notes_fts WHERE id=?", (n.id,))
-                self.db.execute(
+    def upsert_note(self, n: Note, vec: np.ndarray | None, model: str, rebuild: bool = False) -> None:
+        """vec None: keep the stored vector. rebuild: write the keyword index even if the text is the same."""
+        kw, tags = json.dumps(n.keywords), json.dumps(n.tags)
+        with self.batch():
+            old = self.db.execute("SELECT title, content, context, keywords, tags FROM notes WHERE id=?", (n.id,)).fetchone()
+            self.db.execute(
+                f"INSERT OR REPLACE INTO notes({NOTE_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (n.id, n.title, n.kind, n.content, n.context, kw, tags,
+                 n.created, n.updated, n.last_accessed, n.access_count, n.strength, n.importance,
+                 n.source_chat, n.superseded_by, json.dumps(n.to_dict()), source_of(n)),
+            )
+            if rebuild or not old or tuple(old) != (n.title, n.content, n.context, kw, tags):
+                self._drop_words(n.id)
+                row = self.db.execute(
                     "INSERT INTO notes_fts(id,title,content,context,keywords,tags) VALUES(?,?,?,?,?,?)",
-                    (n.id, n.title, n.content, n.context, " ".join(n.keywords), " ".join(n.tags)),
-                )
-                if vec is not None:
-                    self._vgen += 1
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO vectors VALUES(?,?,?,?)",
-                        (n.id, model, int(vec.shape[0]), vec.astype(np.float32).tobytes()),
-                    )
-                self.db.execute("DELETE FROM links WHERE src=?", (n.id,))
-                for l in n.links:
-                    self.db.execute("INSERT OR REPLACE INTO links VALUES(?,?,?,?,?)", (n.id, l.id, l.why, l.weight, l.by))
-                self.db.execute("COMMIT")
-            except Exception:
-                self.db.execute("ROLLBACK")
-                raise
+                    (n.id, n.title, n.content, n.context, " ".join(n.keywords), " ".join(n.tags))).lastrowid
+                self.db.execute("INSERT OR REPLACE INTO fts_rows VALUES(?,?)", (n.id, row))
+            if vec is not None:
+                self.set_vector(n.id, vec, model)
+            self.db.execute("DELETE FROM links WHERE src=?", (n.id,))
+            self.db.executemany("INSERT OR REPLACE INTO links VALUES(?,?,?,?,?)",
+                                [(n.id, l.id, l.why, l.weight, l.by) for l in n.links])
+
+    def _drop_words(self, note_id: str) -> None:
+        # by row number: the index has no other way to find a note than reading all of them
+        r = self.db.execute("SELECT n FROM fts_rows WHERE id=?", (note_id,)).fetchone()
+        if r:
+            self.db.execute("DELETE FROM notes_fts WHERE rowid=?", (r[0],))
+            self.db.execute("DELETE FROM fts_rows WHERE id=?", (note_id,))
+
+    def set_vector(self, note_id: str, vec: np.ndarray, model: str) -> None:
+        vec = np.asarray(vec, dtype=np.float32)
+        with self.batch():
+            self.db.execute("INSERT OR REPLACE INTO vectors VALUES(?,?,?,?)", (note_id, model, int(vec.shape[0]), vec.tobytes()))
+            self.db.execute("DELETE FROM compared WHERE id=?", (note_id,))
+            self.touched.add(note_id)
+            if self._index:
+                if self._index[0] == (model, int(vec.shape[0])):
+                    self._index[1].put(note_id, vec)
+                else:
+                    self._index[1].remove(note_id)
 
     def delete_note(self, note_id: str) -> None:
-        with self.lock:
-            self._vgen += 1
-            for t, c in (("notes", "id"), ("notes_fts", "id"), ("vectors", "id"), ("links", "src")):
+        with self.batch():
+            self._drop_words(note_id)
+            for t, c in (("notes", "id"), ("vectors", "id"), ("compared", "id"), ("files", "id"), ("links", "src"), ("links", "dst")):
                 self.db.execute(f"DELETE FROM {t} WHERE {c}=?", (note_id,))
-            self.db.execute("DELETE FROM links WHERE dst=?", (note_id,))
+            if self._index:
+                self._index[1].remove(note_id)
 
     def clear_notes(self) -> None:
-        with self.lock:
-            self._vgen += 1
-            for t in ("notes", "notes_fts", "vectors", "links"):
+        with self.batch():
+            self._index = None
+            for t in ("notes", "notes_fts", "fts_rows", "vectors", "links", "files", "compared"):
                 self.db.execute(f"DELETE FROM {t}")
+
+    def set_file(self, note_id: str, mtime: int, size: int) -> None:
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (note_id, mtime, size))
 
     def get_note(self, note_id: str) -> Note | None:
         r = self.q("SELECT data FROM notes WHERE id=?", (note_id,))
@@ -127,30 +230,34 @@ class Store:
     def all_notes(self) -> list[Note]:
         return [Note.from_dict(json.loads(r["data"])) for r in self.q("SELECT data FROM notes")]
 
+    def has_notes(self) -> bool:
+        return bool(self.q("SELECT 1 FROM notes LIMIT 1"))
+
+    def titles(self, ids) -> dict[str, str]:
+        ids, out = list(ids), {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            out.update((r["id"], r["title"]) for r in self.q(f"SELECT id, title FROM notes WHERE id IN ({','.join('?' * len(part))})", part))
+        return out
+
     def note_count(self) -> int:
         return self.q("SELECT count(*) c FROM notes")[0]["c"]
 
-    def vectors(self, model: str, dim: int | None = None) -> tuple[list[str], np.ndarray]:
-        """Every vector of a model, as (ids, matrix). Kept in memory until a vector changes, so a
-        search costs one matrix product, not a read of the whole table."""
-        key = (model, dim, self._vgen)
-        c = self._vcache
-        if c and c[0] == key:
-            return c[1], c[2]
-        ids, mat = self._read_vectors(model, dim)
-        self._vcache = (key, ids, mat)
-        return ids, mat
+    def index(self, model: str, dim: int) -> VectorIndex:
+        """The vectors of a model, in memory. Read once; after that every change is made in place."""
+        with self.lock:
+            if not self._index or self._index[0] != (model, dim):
+                n = self.db.execute("SELECT count(*) FROM vectors WHERE model=? AND dim=?", (model, dim)).fetchone()[0]
+                ix = VectorIndex(dim, n + n // 20 + 1024)
+                cur = self.db.execute("SELECT id, vec FROM vectors WHERE model=? AND dim=?", (model, dim))
+                while rows := cur.fetchmany(10_000):
+                    ix.put_many([r[0] for r in rows], np.frombuffer(b"".join(r[1] for r in rows), dtype=np.float32).reshape(-1, dim))
+                self._index = ((model, dim), ix)
+            return self._index[1]
 
-    def _read_vectors(self, model: str, dim: int | None) -> tuple[list[str], np.ndarray]:
-        if dim is None:
-            rows = self.q("SELECT id, dim, vec FROM vectors WHERE model=?", (model,))
-        else:
-            rows = self.q("SELECT id, dim, vec FROM vectors WHERE model=? AND dim=?", (model, dim))
-        if not rows:
-            return [], np.zeros((0, 1), dtype=np.float32)
-        ids = [r["id"] for r in rows]
-        mat = np.stack([np.frombuffer(r["vec"], dtype=np.float32) for r in rows])
-        return ids, mat
+    def vectors(self, model: str, dim: int) -> tuple[list[str], np.ndarray]:
+        """Every vector of a model, as (ids, matrix): a copy, for checks. Searches use index()."""
+        return self.index(model, dim).matrix()
 
     def ids_missing_vectors(self, model: str, dim: int | None = None) -> list[str]:
         """Notes with no vector from this model (or one of the wrong size, which another embedder made)."""
@@ -167,8 +274,12 @@ class Store:
         words = list(dict.fromkeys(content_words(query)))[:24]
         if not words:
             return []
-        expr = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
         try:
+            with self.lock:
+                words = rare_words(self.db, "notes_fts", words)
+            if not words:
+                return []
+            expr = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
             rows = self.q(
                 "SELECT id, bm25(notes_fts, 0, 3.0, 1.0, 1.0, 2.0, 2.0) s FROM notes_fts WHERE notes_fts MATCH ? "
                 "ORDER BY s LIMIT ?", (expr, limit))

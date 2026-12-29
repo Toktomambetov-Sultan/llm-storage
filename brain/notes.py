@@ -3,6 +3,10 @@
 Each note is data/memory/notes/<id>.md: YAML frontmatter (the source of truth for every
 field) and the note's text, followed by a "Links" section of [[wikilinks]] so the folder
 also reads well in Obsidian or any editor.
+
+A folder with more than FLAT_MAX notes is split: a note then lives in a subfolder named after the last
+two characters of its id (notes/3f/n-20261230-8a1c203f.md). Backups and file managers slow down with
+hundreds of thousands of files in one folder. Links between notes go by name, so they still work.
 """
 from __future__ import annotations
 
@@ -18,7 +22,11 @@ from pathlib import Path
 import yaml
 
 KINDS = ("episodic", "semantic", "procedural")
-ID_RE = re.compile(r"^n-[0-9]{8}-[0-9a-f]{6}$")
+ID_RE = re.compile(r"^n-[0-9]{8}-[0-9a-f]{6,16}$")      # 6 characters until 2026-12-30, 8 since
+FLAT_MAX = 20_000
+SPLIT_MARK = ".split"                                     # in the notes folder: it has been split
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)    # the C versions are about ten times faster
+Dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def now_iso() -> str:
@@ -26,7 +34,8 @@ def now_iso() -> str:
 
 
 def new_id() -> str:
-    return f"n-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(3)}"
+    """An id for a new note. MemorySystem.fresh_id() also checks that no note has it yet."""
+    return f"n-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(4)}"
 
 
 @dataclass
@@ -121,11 +130,28 @@ class Note:
         return True
 
 
+def source_of(n: Note) -> str:
+    """Where a note came from, for filtering: a Claude Code project, claude.ai, or chats here."""
+    o = n.origin or {}
+    if o.get("app") == "sleep":
+        return "Drawn during sleep"
+    if o.get("app") == "troubleshooting":
+        return f"Troubleshooting · {o.get('project') or 'this PC'}"
+    if o.get("app") == "claude-code":
+        return o.get("project") or "Claude Code"
+    if o.get("app") == "claude.ai":
+        p = o.get("project") or ""
+        if p.startswith(("claude.ai", "Claude Design")):
+            return p                       # claude.ai, claude.ai memory, Claude Design · <project>
+        return f"claude.ai · {p}" if p else "claude.ai"
+    return "Chats here"
+
+
 def to_markdown(n: Note) -> str:
     meta = n.to_dict()
     body = meta.pop("content")
     meta["links"] = [{"id": l.id, "why": l.why, "weight": round(l.weight, 3), "by": l.by} for l in n.links]
-    front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=1000).strip()
+    front = yaml.dump(meta, Dumper=Dumper, sort_keys=False, allow_unicode=True, width=1000).strip()
     out = [f"---\n{front}\n---", "", f"# {n.title or n.id}", "", body.strip(), ""]
     if n.links:
         out.append("## Links")
@@ -138,7 +164,7 @@ def from_markdown(text: str) -> Note:
     m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", text, re.S)
     if not m:
         raise ValueError("no frontmatter")
-    meta = yaml.safe_load(m.group(1)) or {}
+    meta = yaml.load(m.group(1), Loader=Loader) or {}
     body = m.group(2)
     # the body is "# title", the content, then "## Links": keep just the content
     body = re.sub(r"^\s*# .*?\n", "", body, count=1)
@@ -149,10 +175,53 @@ def from_markdown(text: str) -> Note:
     return Note.from_dict(meta)
 
 
-def note_path(notes_dir: Path, note_id: str) -> Path:
+_split: dict[Path, bool] = {}
+
+
+def is_split(notes_dir: Path) -> bool:
+    if notes_dir not in _split:
+        _split[notes_dir] = (notes_dir / SPLIT_MARK).exists()
+    return _split[notes_dir]
+
+
+def _places(notes_dir: Path, note_id: str) -> tuple[Path, Path]:
     if not ID_RE.match(note_id):
         raise ValueError(f"bad note id: {note_id!r}")
-    return notes_dir / f"{note_id}.md"
+    return notes_dir / f"{note_id}.md", notes_dir / note_id[-2:] / f"{note_id}.md"
+
+
+def note_path(notes_dir: Path, note_id: str) -> Path:
+    """The note's file, or where to write it if there is none."""
+    flat, deep = _places(notes_dir, note_id)
+    if not is_split(notes_dir):
+        return flat
+    return flat if flat.exists() else deep          # put into the main folder by hand, or not moved yet
+
+
+def scan(notes_dir: Path):
+    """(id, path, file information) of every note file, without opening any."""
+    folders = [notes_dir]
+    while folders:
+        with os.scandir(folders.pop()) as it:
+            for e in it:
+                if e.name.endswith(".md") and ID_RE.match(e.name[:-3]):
+                    yield e.name[:-3], Path(e.path), e.stat()
+                elif len(e.name) == 2 and re.fullmatch("[0-9a-f]{2}", e.name) and e.is_dir():
+                    folders.append(Path(e.path))
+
+
+def split_folder(notes_dir: Path) -> int:
+    """Move the notes into subfolders. Stopped halfway it does no harm: notes are found in both places."""
+    (notes_dir / SPLIT_MARK).write_text("Notes are in subfolders named after the end of their id.\n", encoding="utf-8")
+    _split[notes_dir] = True
+    moved = 0
+    for note_id, path, _ in list(scan(notes_dir)):
+        if path.parent == notes_dir:
+            deep = _places(notes_dir, note_id)[1]
+            deep.parent.mkdir(exist_ok=True)
+            _replace(path, deep)
+            moved += 1
+    return moved
 
 
 def _replace(src: Path, dst: Path, tries: int = 8) -> None:
@@ -193,7 +262,7 @@ def delete_note_file(notes_dir: Path, note_id: str) -> None:
 def iter_notes(notes_dir: Path):
     """Every readable note in the folder; broken files are reported, not fatal."""
     bad = []
-    for p in sorted(notes_dir.glob("n-*.md")):
+    for _, p, _ in sorted(scan(notes_dir), key=lambda x: x[0]):
         try:
             yield from_markdown(p.read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001 - a hand-edited file must not stop the index

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import config
 from . import benchmarks as B
+from . import notes as N
 from .agent import Agent
 from .importer import Conversation, Importer, Turn, parts_of
 from .memory import MemorySystem
@@ -243,7 +244,7 @@ class Evals:
             memory = MemorySystem(store, self.embedder, work / "notes")
             if d.get("background"):
                 (work / "notes").mkdir(parents=True, exist_ok=True)
-                for f in config.NOTES_DIR.glob("n-*.md"):
+                for _, f, _ in N.scan(config.NOTES_DIR):
                     shutil.copy2(f, work / "notes" / f.name)
                 d["background_notes"] = (await asyncio.to_thread(memory.reindex))["notes"]
                 d["progress"]["step"] = "Memory: session 1"
@@ -304,7 +305,7 @@ class Evals:
             build = store.q("SELECT sum(cost) c, sum(memory_input_tokens) mi, sum(memory_output_tokens) mo FROM turns")[0]
             d["summary"] = summarize(d["questions"])
             d["summary"]["total_cost"] = round(build["c"] or 0, 6)
-            d["summary"]["notes"] = len(store.all_notes()) - (d.get("background_notes") or 0)
+            d["summary"]["notes"] = store.note_count() - (d.get("background_notes") or 0)
             d["status"] = "done"
             d["progress"]["step"] = "Done"
         except asyncio.CancelledError:

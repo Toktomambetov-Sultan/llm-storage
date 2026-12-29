@@ -6,7 +6,7 @@ const KIND_HELP = {
   procedural: 'How something is done, or how the user wants things done',
 };
 
-const PAGE_SIZE = 60;                 // note cards drawn per page of the list
+const PAGE_SIZE = 60;                 // notes fetched and drawn per page of the list
 
 const NoteView = {
   async open(id) {
@@ -148,37 +148,54 @@ const MemoryPage = {
     let data;
     const seq = this._seq = (this._seq || 0) + 1;              // typing fast: only the last answer counts
     if (!list.querySelector('.skel-wrap')) list.classList.add('refreshing');
-    try { data = await App.api('GET', `/api/memory/notes?q=${encodeURIComponent(this.q)}&kind=${this.kind}&sort=${this.sort}`); }
+    const page = offset => App.api('GET', `/api/memory/notes?q=${encodeURIComponent(this.q)}&kind=${this.kind}&sort=${this.sort}&limit=${PAGE_SIZE}&offset=${offset}`);
+    try { data = await page(0); }
     catch (e) { if (seq === this._seq) { list.classList.remove('refreshing'); list.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; } return; }
     if (seq !== this._seq || !document.contains(list)) return;
     list.classList.remove('refreshing');
     this._lastCount = data.total;
-    const notes = data.notes;
-    $('#m-count').textContent = data.total ? (notes.length === data.total ? `${data.total} note${data.total === 1 ? '' : 's'}` : `${notes.length} of ${data.total} notes`) : '';
+    const num = n => n.toLocaleString('en-US');
+    $('#m-count').textContent = data.total ? (data.matched === data.total ? `${num(data.total)} note${data.total === 1 ? '' : 's'}` : `${num(data.matched)} of ${num(data.total)} notes`) : '';
     if (!data.total) {
       list.innerHTML = `<div class="empty-state">${icon('brain')}<h3>No memories yet</h3><p>Chat with the agent and tell it about yourself, or add a memory by hand. Notes appear here as they are written.</p><div class="row"><a href="#/chat"><button class="primary">Start chatting</button></a><button id="m-add2">Add memory</button></div></div>`;
       $('#m-add2').onclick = () => this.add();
       return;
     }
-    if (!notes.length) { list.innerHTML = `<div class="empty-state">${icon('search')}<h3>No notes match</h3><p>Try other words or another kind.</p></div>`; return; }
-    // Hundreds of cards drawn at once block the page and delay its first paint: draw a page of
-    // them, and the next page when the end of the list scrolls into view.
-    list.innerHTML = '<div class="notes-grid"></div><div class="more-sentinel" aria-hidden="true"></div>';
+    if (!data.notes.length) { list.innerHTML = `<div class="empty-state">${icon('search')}<h3>No notes match</h3><p>Try other words or another kind.</p></div>`; return; }
+    // One page of notes now, and the next when the end of the list scrolls into view.
+    list.innerHTML = '<div class="notes-grid"></div><div class="more-sentinel"></div>';
     const grid = list.firstChild, sentinel = list.lastChild;
-    let shown = 0;
-    const more = () => {
-      const batch = notes.slice(shown, shown + PAGE_SIZE);
-      grid.insertAdjacentHTML('beforeend', batch.map((n, j) => this.cardHTML(n, shown + j)).join(''));
+    const have = new Set();
+    let offset = 0;
+    const draw = batch => {
+      offset += batch.length;
+      const fresh = batch.filter(n => !have.has(n.id));        // a note saved meanwhile shifts the pages by one
+      fresh.forEach(n => have.add(n.id));
+      grid.insertAdjacentHTML('beforeend', fresh.map((n, j) => this.cardHTML(n, j)).join(''));
       $$('[data-note]:not([data-wired])', grid).forEach(b => { b.dataset.wired = '1'; b.onclick = () => NoteView.open(b.dataset.note); });
-      shown += batch.length;
-      if (shown >= notes.length) { this._io?.disconnect(); sentinel.remove(); }
     };
     this._io?.disconnect();
-    more();
-    if (shown < notes.length) {
-      this._io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: '600px' });
-      this._io.observe(sentinel);
-    }
+    draw(data.notes);
+    if (offset >= data.matched) return sentinel.remove();
+    const next = async () => {
+      this._io.disconnect();                                    // one page at a time
+      sentinel.innerHTML = '<span class="spinner"></span>';
+      let d;
+      try { d = await page(offset); }
+      catch (e) {
+        if (seq !== this._seq) return;
+        sentinel.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span><button type="button">Try again</button></div>`;
+        $('button', sentinel).onclick = next;
+        return;
+      }
+      if (seq !== this._seq || !document.contains(list)) return;
+      sentinel.innerHTML = '';
+      draw(d.notes);
+      if (!d.notes.length || offset >= d.matched) sentinel.remove();
+      else this._io.observe(sentinel);
+    };
+    this._io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) next(); }, { rootMargin: '600px' });
+    this._io.observe(sentinel);
   },
 
   cardHTML(n, i) {
@@ -233,9 +250,10 @@ const MemoryPage = {
       const parts = [];
       if (r.folded?.length) parts.push(`${r.folded.length} lasting fact${r.folded.length === 1 ? '' : 's'} drawn from events`);
       if (r.contradictions?.length) parts.push(`${r.contradictions.length} contradicted fact${r.contradictions.length === 1 ? '' : 's'} retired`);
-      if (r.merged.length) parts.push(`merged ${r.merged.length} duplicate${r.merged.length === 1 ? '' : 's'}`);
-      if (r.linked.length) parts.push(`found ${r.linked.length} new link${r.linked.length === 1 ? '' : 's'}`);
-      if (r.faded.length) parts.push(`${r.faded.length} faded note${r.faded.length === 1 ? '' : 's'}`);
+      const c = r.counts;
+      if (c.merged) parts.push(`merged ${c.merged} duplicate${c.merged === 1 ? '' : 's'}`);
+      if (c.linked) parts.push(`found ${c.linked} new link${c.linked === 1 ? '' : 's'}`);
+      if (c.faded) parts.push(`${c.faded} faded note${c.faded === 1 ? '' : 's'}`);
       App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }

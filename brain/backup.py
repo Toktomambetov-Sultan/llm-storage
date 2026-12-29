@@ -24,9 +24,11 @@ import threading
 from pathlib import Path
 
 from . import config
-from .notes import ID_RE
+from .notes import ID_RE, note_path
 
 log = logging.getLogger("brain.backup")
+LONG = 1800                     # seconds
+BATCH = 2000                    # files staged by one git command: the first backup of a large memory takes minutes
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -52,13 +54,13 @@ class Backup:
     def exists(self) -> bool:
         return bool(self.repo and (self.repo / "HEAD").exists())
 
-    def git(self, *args: str, repo: Path | None = None, data: bytes | None = None) -> bytes:
+    def git(self, *args: str, repo: Path | None = None, data: bytes | None = None, timeout: float = 120) -> bytes:
         # the user's own git settings (signing, hooks, line endings, ignore files) must not get in the way
         opts = [x for o in ("user.name=Brain", "user.email=brain@localhost", "commit.gpgsign=false", "core.autocrlf=false",
                                    "core.safecrlf=false", f"core.hooksPath={self.repo / 'no-hooks'}", "core.excludesFile=") for x in ("-c", o)]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         r = subprocess.run(["git", *opts, "--git-dir", str(repo or self.repo), "--work-tree", str(self.notes), *args],
-                           input=data, capture_output=True, timeout=120, creationflags=NO_WINDOW, env=env, cwd=self.notes)
+                           input=data, capture_output=True, timeout=timeout, creationflags=NO_WINDOW, env=env, cwd=self.notes)
         if r.returncode:
             raise RuntimeError(r.stderr.decode("utf-8", "replace").strip()[-300:] or f"git {args[0]} failed")
         return r.stdout
@@ -74,29 +76,38 @@ class Backup:
                     self.git("init", "-q", "-b", "main")
                 (self.repo / "info").mkdir(exist_ok=True)
                 (self.repo / "info" / "exclude").write_text("*.tmp\n", encoding="utf-8")     # a note being written right now
-                self.git("add", "-A", "--", ".")
-                changed = [x for x in self.git("status", "--porcelain").decode("utf-8", "replace").splitlines() if x.strip()]
+                # only what is not in the last commit: new, changed, and (for "add") deleted files
+                new = [x for x in self.git("ls-files", "-z", "--others", "--modified", "--deleted", "--exclude-standard", timeout=LONG).split(b"\0") if x]
+                for i in range(0, len(new), BATCH):
+                    self.git("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", data=b"\0".join(new[i:i + BATCH]), timeout=LONG)
+                changed = [x for x in self.git("status", "--porcelain", "--no-renames", timeout=LONG).decode("utf-8", "replace").splitlines() if x.strip()]
                 if changed:
-                    self.git("commit", "-q", "-m", message)
+                    self.git("commit", "-q", "-m", message, timeout=LONG)
                 return {"changed": len(changed)}
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
             log.warning("backup failed: %s", e)
             return {"error": str(e)[:300]}
+
+    def _ever(self, ids: set[str]) -> set[str]:
+        """Every path these notes have had in any commit (a note moves when the folder is split)."""
+        spec = [f":(glob)**/{i}.md" for i in ids] if len(ids) <= 100 else []
+        names = self.git("log", "--all", "--no-renames", "--format=", "--name-only", "--", *spec, timeout=LONG).decode().split()
+        return {f for f in names if f.rsplit("/", 1)[-1].removesuffix(".md") in ids}
 
     def forget(self, ids: list[str]) -> None:
         """Take notes out of every commit: the history is written again without them."""
         with self.lock:
             if not self.exists():
                 return
-            known = set(self.git("log", "--all", "--format=", "--name-only").decode().split())
-            files = [f"{i}.md" for i in ids if ID_RE.match(i) and f"{i}.md" in known]
+            gone = {i for i in ids if ID_RE.match(i)}
+            files = sorted(self._ever(gone))
             if not files:
                 return
-            stream = self.git("fast-export", "main", "--", ".", *[f":(exclude){f}" for f in files])
+            stream = self.git("fast-export", "main", "--", ".", *[f":(exclude){f}" for f in files], timeout=LONG)
             new = self.repo.with_name(self.repo.name + ".new")
             _rmtree(new)
             self.git("init", "-q", "-b", "main", repo=new)
-            self.git("fast-import", "--quiet", "--force", repo=new, data=stream)
+            self.git("fast-import", "--quiet", "--force", repo=new, data=stream, timeout=LONG)
             if self.git("for-each-ref", repo=new).strip():       # nothing is left when these were the only notes
                 self.git("read-tree", "main", repo=new)
             old = self.repo.with_name(self.repo.name + ".old")
@@ -116,16 +127,16 @@ class Backup:
             raise ValueError("That is not a note id or a commit.")
         if not self.exists():
             raise ValueError("There is no backup yet.")
-        f = f"{note_id}.md"
-        if not commit:
-            for c in self.git("log", "--all", "--format=%h", "--", f).decode().split():
+        places = [f"{note_id}.md", f"{note_id[-2:]}/{note_id}.md"]
+        commits = [commit] if commit else self.git("log", "--all", "--format=%h", "--", *places).decode().split()
+        for c in commits:
+            for f in places:
                 if self.git("ls-tree", "--name-only", c, "--", f).strip():
-                    commit = c
-                    break
-        if not commit or not self.git("ls-tree", "--name-only", commit, "--", f).strip():
-            raise ValueError("The backup does not have that note.")
-        (self.notes / f).write_bytes(self.git("show", f"{commit}:{f}"))
-        return commit
+                    p = note_path(self.notes, note_id)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(self.git("show", f"{c}:{f}"))
+                    return c
+        raise ValueError("The backup does not have that note.")
 
     def status(self) -> dict:
         if not self.exists():

@@ -13,6 +13,7 @@ answers from those.
   tags, context, kind). It compares each one with its nearest neighbours and decides: add,
   merge, supersede (the fact changed) or skip. It also chooses links, and can *evolve* linked
   notes by updating their context and tags.
+- **Large memories:** made for hundreds of thousands of notes (see [Size](#size)).
 - **Recall:** search by meaning (embeddings) and by exact words (FTS5), fuse the rankings,
   spread activation along links (like one thought leading to another), and weight by strength.
 - **Forgetting and sleep:** strength fades with a forgetting curve and grows each time a note
@@ -91,7 +92,8 @@ Environment variables:
 - **Knowledge graph**: force-directed graph of notes and links. The ten most linked notes are always
   named, and notes can be colored by kind, project or topic (press a color to see only its notes).
   Dashed links were made only because two notes read alike; they count half in recall. The notes
-  recalled last are highlighted.
+  recalled last are highlighted. Of more than 1,500 notes the best linked and strongest are drawn; open
+  one, or find one by name, to bring in the notes around it, or pick a source to see that one.
 - **Metrics**: memory on vs off, context vs whole chat, latency, cost, and per-turn details,
   with a chart and a table view.
 - **Benchmark** (on the Metrics page): a scripted user states 16 things over 4 sessions, then
@@ -163,6 +165,28 @@ brain backup restore n-20260101-abcdef [commit]     # bring a note back as it wa
 
 A note you delete is taken out of that history too, and erasing all memory deletes it. Notes that sleep
 merged stay in it. When a note is edited or merged, its earlier text is also kept in the note's own history.
+
+## Size
+
+Measured on a laptop with made-up notes of a real size, without the re-ranker (it takes the same time at any size):
+
+| | 10,000 notes | 100,000 | 1,000,000 |
+|---|---|---|---|
+| Recall | 0.01 s | 0.05 s | 0.15 s |
+| Save a note | 2 ms | 3 ms | 2 ms |
+| Strengthen 8 recalled notes | 9 ms | 21 ms | 10 ms |
+| Memory page, first notes | 0.02 s | 0.01 s | 0.1 s |
+| Memory page, search | 0.04 s | 0.5 s | 5 s |
+| Knowledge graph | 0.04 s | 0.3 s | 4 s |
+| Reading the vectors at a start | 0.04 s | 0.6 s | 9 s |
+| Memory used by the program (without its models) | 0.2 GB | 0.35 GB | 0.8 GB |
+
+- Up to 200,000 vectors a search compares the question with all of them. Above that, vectors are kept in a
+  smaller form (0.4 GB for a million) that finds candidates, which are then put in order more precisely.
+- A question's most common words are left out of the keyword search only when they match more than 50,000 entries.
+- Sleep compares only notes that are new or changed since the last sleep. A start reads only changed files.
+- Above 20,000 notes the notes folder is split into subfolders. Links between notes still work, also in Obsidian.
+- What stays slow is making notes: each new one needs the memory model, and its vector takes about 30 ms.
 
 ## GitHub repositories
 
@@ -268,11 +292,11 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             bridge (recall and learning for other agents), cli (the brain command),
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
             redact (secrets are removed on save), linking (links for many notes in one call),
-            backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
+            vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI
-e2e/        Playwright: edge.js (app edge cases), import.js (Import page), how-shots.js
+e2e/        Playwright: edge.js (app edge cases), import.js (Import page), large.js (thousands of notes), how-shots.js
 data/       created at first run (git-ignored)
 ```
 

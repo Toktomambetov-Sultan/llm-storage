@@ -28,6 +28,7 @@ from .notes import Note
 
 FOLDED = "folded during sleep"        # the history line that marks an episode as read
 CLUSTER_MIN, CLUSTER_MAX = 3, 8
+POOL = 4000                           # a sleep looks at this many of the newest unread events and changed facts
 PAIR_BATCH = 12
 
 
@@ -103,14 +104,13 @@ class DeepSleep:
     # ---- fold episodes into facts ----
     def clusters(self, budget: int) -> list[list[Note]]:
         m = self.memory
-        eps = [n for n in m.store.all_notes()
-               if n.kind == "episodic" and not n.superseded_by and not any(h.get("what") == FOLDED for h in n.history)]
-        ids, mat = m.store.vectors(m.embedder.name, m.embedder.dim)
-        idx = {nid: i for i, nid in enumerate(ids)}
-        eps = [n for n in eps if n.id in idx]
+        ix = m.store.index(m.embedder.name, m.embedder.dim)
+        eps = [n for i in m.store.q_ids("SELECT id FROM notes WHERE kind='episodic' AND superseded_by='' AND data NOT LIKE ? "
+                                        "ORDER BY created DESC, id LIMIT ?", (f'%"{FOLDED}"%', POOL))
+               if i in ix and (n := m.store.get_note(i))]
         if len(eps) < CLUSTER_MIN:
             return []
-        sub = mat[[idx[n.id] for n in eps]]
+        sub = ix.get([n.id for n in eps])
         sims = sub @ sub.T
         t = m.link_threshold() + 0.08
         used: set[int] = set()
@@ -131,11 +131,13 @@ class DeepSleep:
     async def fold(self, llm, model: str, budget: int) -> tuple[list[dict], int]:
         m = self.memory
         made, calls = [], 0
-        ids, mat = m.store.vectors(m.embedder.name, m.embedder.dim)
-        idx = {nid: i for i, nid in enumerate(ids)}
+        ix = m.store.index(m.embedder.name, m.embedder.dim)
         for cl in self.clusters(budget):
+            cl = [e for e in cl if e.id in ix]            # one may have been deleted while the model was reading
+            if len(cl) < CLUSTER_MIN:
+                continue
             known = {}
-            centre = mat[[idx[e.id] for e in cl]].mean(axis=0)
+            centre = ix.get([e.id for e in cl]).mean(axis=0)
             centre = centre / (np.linalg.norm(centre) or 1.0)
             for other, _ in m.candidates(centre, 12):
                 if other.kind != "episodic":
@@ -159,7 +161,7 @@ class DeepSleep:
 
     def _add_fact(self, f: FoldFact, src: list[Note]) -> list[dict]:
         m = self.memory
-        n = Note(id=N.new_id(), content=f.content.strip()[:2000], title=f.title.strip()[:120] or f.content[:60],
+        n = Note(id=m.fresh_id(), content=f.content.strip()[:2000], title=f.title.strip()[:120] or f.content[:60],
                  kind="semantic", tags=[t.strip().lower()[:40] for t in f.tags if t.strip()][:4],
                  context=f"Drawn during sleep from {len(src)} episodes.", importance=0.6, source_chat="sleep",
                  origin={"app": "sleep", "via": "sleep", "from": [s.id for s in src], "date": N.now_iso()})
@@ -179,24 +181,26 @@ class DeepSleep:
     # ---- contradictions ----
     def pairs(self, budget: int) -> list[tuple[Note, Note, float]]:
         m = self.memory
-        facts = [n for n in m.store.all_notes() if n.kind in ("semantic", "procedural") and not n.superseded_by]
-        ids, mat = m.store.vectors(m.embedder.name, m.embedder.dim)
-        idx = {nid: i for i, nid in enumerate(ids)}
-        facts = [n for n in facts if n.id in idx]
+        ix = m.store.index(m.embedder.name, m.embedder.dim)
+        facts = [i for i in m.store.q_ids("SELECT id FROM notes WHERE kind IN ('semantic','procedural') AND superseded_by='' "
+                                          "ORDER BY updated DESC, id") if i in ix]
         if len(facts) < 2:
             return []
-        checked = self._checked()
-        sub = mat[[idx[n.id] for n in facts]]
-        sims = np.triu(sub @ sub.T, 1)
+        checked, live = self._checked(), set(facts)
         lo, hi = m.link_threshold() + 0.05, m.embedder.dup_threshold
-        cand = np.argwhere((sims >= lo) & (sims < hi))
-        cand = sorted(cand.tolist(), key=lambda ij: -sims[ij[0], ij[1]])
+        cand: dict[tuple[str, str], float] = {}
+        # the facts changed last, each against all others: older ones met each other in earlier sleeps
+        for a, near in ix.near(facts[:POOL], lo):
+            for b, sim in near:
+                if sim < hi and b in live:
+                    cand.setdefault((a, b) if a < b else (b, a), sim)
         out = []
-        for i, j in cand:
-            a, b = facts[i], facts[j]
-            if f"{a.id}|{b.id}" in checked or f"{b.id}|{a.id}" in checked:
+        for (a, b), sim in sorted(cand.items(), key=lambda x: (-x[1], x[0])):
+            if f"{a}|{b}" in checked or f"{b}|{a}" in checked:
                 continue
-            out.append((a, b, float(sims[i, j])))
+            na, nb = m.store.get_note(a), m.store.get_note(b)
+            if na and nb:
+                out.append((na, nb, sim))
             if len(out) >= budget:
                 break
         return out
@@ -284,7 +288,8 @@ class AutoSleep:
 
     def record(self, result: dict, auto: bool) -> None:
         st = {"last": time.time(), "auto": auto,
-              "summary": {k: (len(v) if isinstance(v, list) else v) for k, v in result.items()}}
+              "summary": {**{k: (len(v) if isinstance(v, list) else v) for k, v in result.items() if k != "counts"},
+                          **result.get("counts", {})}}
         self.path.write_text(json.dumps(st), encoding="utf-8")
 
     def due(self, now: float | None = None) -> bool:
@@ -303,7 +308,7 @@ class AutoSleep:
             out.update(await DeepSleep(self.memory).run(self.llm_of(), s.memory_model,
                                                         clusters=3 if auto else 6, pairs=12 if auto else 24))
         if self.backup:
-            n = len(self.memory.store.all_notes())
+            n = self.memory.store.note_count()
             out["backup"] = await asyncio.to_thread(self.backup.save, f"{'Deep' if deep else 'Light'} sleep, {n} notes")
         self.record(out, auto)
         return out
