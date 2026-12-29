@@ -30,6 +30,7 @@ from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
 from .embed import ENGLISH_MODEL
+from .reflect import Reflection
 from .repos import RepoIndex, parse_name
 from .sleep import AutoSleep
 from .store import Store
@@ -60,13 +61,14 @@ def init_state(load_model: bool = True) -> None:
     S.evals = Evals(S.embedder, S.agent.llm)
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
+    S.reflect = S.bridge.reflect = S.agent.reflect = Reflection(S.memory, S.store, S.importer)
     # repositories keep the small English models: they are written in English, they hold many times more text,
     # and a change of model means reading and embedding all of them again
     code_ranker = rerank.Reranker(model=rerank.ENGLISH_MODEL) if load_model else None
     S.repos = RepoIndex(Embedder(load_model=load_model, model=ENGLISH_MODEL), lambda: code_ranker)
     S.agent.repos = S.repos
     S.backup = Backup(config.NOTES_DIR)
-    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup)
+    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup, S.reflect)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -234,6 +236,7 @@ def delete_chat(cid: str):
     chat_or_404(cid)
     S.agent.forget_chat(cid)
     S.store.delete_chat(cid)
+    S.reflect.forget_sources([cid])
     return {"ok": True}
 
 
@@ -425,6 +428,7 @@ def delete_note(nid: str):
 
 def forget_backup(ids: list[str]) -> dict:
     """The user deleted these notes: take them out of the backup's history as well, and say so if that failed."""
+    S.reflect.forget(ids)
     try:
         S.backup.forget(ids)
         return {}
@@ -499,6 +503,29 @@ async def consolidate(body: SleepIn | None = None):
                                  "Something may have it open; try again in a moment.") from None
 
 
+@app.get("/api/memory/reflection")
+def reflection():
+    """What Brain learned from looking back: lessons, questions it could not answer, and the journal."""
+    return S.reflect.view()
+
+
+@app.post("/api/memory/reflect")
+async def reflect_now():
+    if S.reflect.running:
+        raise HTTPException(409, "A reflection is running already.")
+    r = await S.reflect.run(S.agent.llm(), config.load_settings().memory_model)
+    if r.get("error") and not r["read"]:
+        raise HTTPException(502, r["error"])
+    return r
+
+
+@app.delete("/api/memory/reflection/gaps/{gid}")
+def drop_gap(gid: str):
+    if not S.reflect.drop_gap(gid):
+        raise HTTPException(404, "That question is gone already.")
+    return {"ok": True}
+
+
 @app.post("/api/memory/reindex")
 def reindex():
     return S.memory.reindex()
@@ -512,6 +539,7 @@ def reset_memory():
         raise HTTPException(409, "An import is running. Stop it first.")
     S.memory.reset()
     S.backup.erase()
+    S.reflect.erase()
     S.importer.state = {"conversations": {}}      # nothing imported is left, so all of it can come back
     S.importer._save_state()
     return {"ok": True}
@@ -550,7 +578,9 @@ def import_stop():
 @app.post("/api/import/forget")
 def import_forget(body: ImportIn):
     try:
+        keys = body.keys if body.keys is not None else list(S.importer.state["conversations"])
         r = S.importer.forget(body.keys)
+        S.reflect.forget_sources(keys)
         return {**r, **forget_backup(r.pop("ids"))}
     except RuntimeError:
         raise HTTPException(409, "Stop the import first.") from None

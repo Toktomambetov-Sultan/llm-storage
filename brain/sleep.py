@@ -268,11 +268,12 @@ class AutoSleep:
     EVERY_H = 24
     CHECK_S = 300
 
-    def __init__(self, memory, busy, llm_of, backup=None):
+    def __init__(self, memory, busy, llm_of, backup=None, reflect=None):
         self.memory = memory
         self.busy = busy              # () -> bool: an import runs or a chat is answering
         self.llm_of = llm_of
         self.backup = backup          # backup.Backup: the notes are committed after every sleep
+        self.reflect = reflect        # reflect.Reflection: a deep sleep starts with a look back at how memory did
         self.last_activity = time.time()
         self.task: asyncio.Task | None = None
         self.path = config.DATA_DIR / "sleep.json"
@@ -303,7 +304,11 @@ class AutoSleep:
 
     async def sleep_now(self, deep: bool, auto: bool = False) -> dict:
         s = config.load_settings()
+        # first, while the notes that were given still have their ids: the tidying may merge them
+        seen = await self._look_back(s, auto) if deep and self.reflect and s.auto_reflect else None
         out = await asyncio.to_thread(self.memory.consolidate, s.half_life_days)
+        if seen:
+            out["reflection"] = seen
         if deep:
             out.update(await DeepSleep(self.memory).run(self.llm_of(), s.memory_model,
                                                         clusters=3 if auto else 6, pairs=12 if auto else 24))
@@ -312,6 +317,14 @@ class AutoSleep:
             out["backup"] = await asyncio.to_thread(self.backup.save, f"{'Deep' if deep else 'Light'} sleep, {n} notes")
         self.record(out, auto)
         return out
+
+    async def _look_back(self, s, auto: bool) -> dict:
+        try:
+            r = await self.reflect.run(self.llm_of(), s.memory_model, 24 if auto else 48, auto)
+        except Exception as e:  # noqa: BLE001 - a failed reflection must not cost the sleep
+            return {"error": str(e)[:200]}
+        return {k: len(v) if isinstance(v, list) else v for k, v in r.items()
+                if k in ("read", "helped", "misled", "lessons", "gaps", "answered", "calls", "error", "skipped")}
 
     async def loop(self) -> None:
         while True:

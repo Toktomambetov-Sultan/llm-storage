@@ -130,9 +130,14 @@ class Note:
         return True
 
 
+REFLECTION_SOURCE = "Learned by reflection"
+
+
 def source_of(n: Note) -> str:
     """Where a note came from, for filtering: a Claude Code project, claude.ai, or chats here."""
     o = n.origin or {}
+    if o.get("app") == "reflection":
+        return REFLECTION_SOURCE
     if o.get("app") == "sleep":
         return "Drawn during sleep"
     if o.get("app") == "troubleshooting":

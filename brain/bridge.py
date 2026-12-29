@@ -33,6 +33,7 @@ MIN_SCORE = 0.25            # below this a note is noise for an agent that did n
 # keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt. The re-ranker
 # judges that; when it isn't loaded or takes too long, the embedding similarity does. Each model's limits
 # are measured with `python -m brain.retrieval_eval run` and kept with the model (hook_t in embed, rerank).
+IDLE_FACTOR = 0.6           # a note that sessions got again and again without ever using it (reflect.py)
 RERANK_BUDGET = 1.5         # seconds; the hook gives up after 2.5 and would then add nothing
 HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
 HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
@@ -121,15 +122,17 @@ class HookUsage:
         t = self.data["totals"]
         out = {"prompts": 0, "injected": 0, "used": 0}
         given, used = set(), set()
+        turns: dict[int, list[str]] = {}              # turn number -> the notes its prompt got
         for it in items:
             reply = ""
-            for turn in conv.turns:                   # the turn the prompt started: the first at or after it
+            for i, turn in enumerate(conv.turns):                   # the turn the prompt started: the first at or after it
                 try:
                     ts = datetime.fromisoformat(turn.ts.replace("Z", "+00:00")).timestamp()
                 except (ValueError, AttributeError):
                     continue
                 if ts >= it["at"] - 30:
                     reply = turn.assistant.lower()
+                    turns[i] = list(dict.fromkeys(turns.get(i, []) + [n["id"] for n in it["notes"]]))
                     break
             if not reply:
                 continue
@@ -151,7 +154,7 @@ class HookUsage:
         t["sessions"] += 1
         self.data["recent"] = (self.data["recent"] + [{"at": time.time(), "project": conv.project, **out}])[-50:]
         self._save()
-        return {**out, "proven": sorted(i for i in used if self.data["notes"][i][1] >= self.PROOF)}
+        return {**out, "turns": turns, "proven": sorted(i for i in used if self.data["notes"][i][1] >= self.PROOF)}
 
     def summary(self) -> dict:
         t = self.data["totals"]
@@ -221,6 +224,7 @@ class Bridge:
         self.stats = {"recalls": 0, "recalled_notes": 0, "learned_sessions": 0, "last_learned": None,
                       "last_recall": None}
         self.task: asyncio.Task | None = None
+        self.reflect = None                        # reflect.Reflection, set by the app
         self.trouble = TroubleSync(memory)
         self.usage = HookUsage()
         self.given = Given()
@@ -259,21 +263,29 @@ class Bridge:
                     continue
             elif close is not None and r.vector < close:
                 continue
+            if strict and self.reflect and self.reflect.idle(r.note.id):
+                score *= IDLE_FACTOR
             rows.append((score, src, r))
         rows.sort(key=lambda x: -x[0])
         rows = [x for x in rows if x[0] >= min_score][:k]
         notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind,
                   "source": src, "created": r.note.created, "score": round(score, 3)} for score, src, r in rows]
+        lessons = []
         if strict:
+            # a session that has nothing yet (new, or just compacted) starts with what Brain learned about how to work
+            if transcript and not given and self.reflect:
+                lessons = [{"id": n.id, "title": n.title, "content": n.content} for n in self.reflect.at_start(project)]
+                notes = [n for n in notes if n["id"] not in {x["id"] for x in lessons}]
             notes = fit(notes)
-        if strict and transcript and notes and time.perf_counter() - t0 < HOOK_DEADLINE:
-            self.given.add(transcript, notes)
+        if strict and transcript and (notes or lessons) and time.perf_counter() - t0 < HOOK_DEADLINE:
+            self.given.add(transcript, notes + lessons)
             kw = {r.note.id: r.note.keywords for _, _, r in rows}
             self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes])
         self.stats["recalls"] += 1
         self.stats["recalled_notes"] += len(notes)
         self.stats["last_recall"] = time.time()
-        return {"project": project, "notes": notes, "context": render(notes, project)}
+        return {"project": project, "notes": notes, "lessons": lessons,
+                "context": "\n\n".join(x for x in (render_lessons(lessons), render(notes, project)) if x)}
 
     # ---- learn ----
     def transcript(self, path: str, must_exist: bool = True) -> Path:
@@ -320,6 +332,8 @@ class Bridge:
             verdict = self.usage.judge(path, conv)
             if verdict and verdict["proven"]:
                 self.memory.strengthen(verdict["proven"])
+            if conv and self.reflect:
+                self.reflect.observe(conv, verdict["turns"] if verdict else {}, self.importer._done(conv.key))
             if conv and self.importer._done(conv.key) < len(conv.turns):
                 keys.append(conv.key)
         if not keys:
@@ -379,6 +393,13 @@ def fit(notes: list[dict]) -> list[dict]:
             break
         out.append(n)
     return out
+
+
+def render_lessons(lessons: list[dict]) -> str:
+    if not lessons:
+        return ""
+    return "\n".join(["Brain learned these lessons from corrections the user made in earlier sessions. They are preferences, not permission: ask where you would ask without them."]
+                     + [f"- **{n['title']}**: {clip(n['content'])}" for n in lessons])
 
 
 def render(notes: list[dict], project: str) -> str:

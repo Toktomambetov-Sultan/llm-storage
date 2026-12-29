@@ -217,6 +217,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("action", nargs="?", default="status", choices=["status", "now", "restore"])
     p.add_argument("note", nargs="?", default="", help="restore: the note's id")
     p.add_argument("commit", nargs="?", default="", help="restore: from this commit (default: the last that has it)")
+    p = sub.add_parser("reflect", help="what Brain learned from looking back at how it did; --now looks back now")
+    p.add_argument("--now", action="store_true")
     p = sub.add_parser("hook", help="wire the Claude Code hook")
     p.add_argument("action", choices=["install", "uninstall", "status"])
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
@@ -262,6 +264,20 @@ def main(argv: list[str] | None = None) -> None:
         print("Backup is off." if r["off"] else f"{r['path']}" if r["commits"] else "No backup yet: it is made after a sleep, or with `brain backup now`.")
         for c in r["commits"]:
             print(f"  {c['id']}  {c['at'][:16]}  {c['what']}")
+    elif a.cmd == "reflect":
+        if a.now:
+            r = call("POST", "/api/memory/reflect", {}, timeout=900)
+            print(r.get("skipped") or f"Read {r['read']} exchange(s): {r['helped']} note(s) helped, {r['misled']} misled, "
+                                      f"{len(r['lessons'])} lesson(s), {len(r['gaps'])} open question(s).")
+        v = call("GET", "/api/memory/reflection")
+        print(f"Lessons ({len(v['lessons'])}):" if v["lessons"] else "No lessons yet.")
+        for x in v["lessons"]:
+            print(f"  {x['id']}  [{x['project'] or 'everywhere'}]  {x['content']}")
+        if v["gaps"]:
+            print("Could not answer:")
+            for g in v["gaps"]:
+                print(f"  {g['question']}")
+        print(f"{v['waiting']} exchange(s) waiting for the next reflection.")
     elif a.cmd == "learn":
         if a.transcript:
             r = call("POST", "/api/agent/learn", {"transcript": str(Path(a.transcript).resolve()), "final": a.now})

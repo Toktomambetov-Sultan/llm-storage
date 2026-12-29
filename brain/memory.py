@@ -398,6 +398,17 @@ class MemorySystem:
             scrub(n)
             self._write(n, None)                                  # keeps the stored vector
 
+    @_locked
+    def weaken(self, note_id: str, why: str = "") -> bool:
+        """A reflection found that this note misled: it comes up less, and its history says why."""
+        n = self.store.get_note(note_id)
+        if not n:
+            return False
+        n.strength = max(0.2, n.strength * 0.7)
+        n.history.append({"at": N.now_iso(), "what": "judged misleading in a reflection" + (f": {why}" if why else "")})
+        self.save(n, reembed=False)
+        return True
+
     # ---------------- memorize ----------------
     async def memorize(self, llm, user: str, assistant: str, chat_id: str, model: str,
                        link_k: int, evolution: bool, known: list[Note]) -> tuple[list[dict], Usage]:
@@ -653,7 +664,9 @@ class MemorySystem:
         a, b = self.store.get_note(aid), self.store.get_note(bid)
         if not a or not b or a.superseded_by or b.superseded_by:
             return None
-        keep, drop = (a, b) if a.strength >= b.strength else (b, a)
+        # a lesson stays a lesson: sessions start with it
+        lesson = [N.source_of(n) == N.REFLECTION_SOURCE for n in (a, b)]
+        keep, drop = (a, b) if (lesson[0], a.strength) >= (lesson[1], b.strength) else (b, a)
         keep.strength = min(3.0, keep.strength + drop.strength * 0.5)
         keep.keywords = list(dict.fromkeys(keep.keywords + drop.keywords))[:10]
         keep.tags = list(dict.fromkeys(keep.tags + drop.tags))[:6]

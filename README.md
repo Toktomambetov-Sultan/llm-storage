@@ -18,6 +18,8 @@ answers from those.
   spread activation along links (like one thought leading to another), and weight by strength.
 - **Forgetting and sleep:** strength fades with a forgetting curve and grows each time a note
   is recalled. "Sleep" merges duplicates, links close notes and lists faded ones.
+- **Self-reflection:** with every deep sleep Brain looks back at how its notes did, weakens those that
+  misled, and turns your corrections into lessons new sessions start with.
 - **Metrics:** every turn records the tokens sent, the size the whole conversation would have
   been, latency, cost, and what was recalled and written. Compare memory-on chats with
   memory-off chats (the baseline) on the Metrics page.
@@ -89,6 +91,21 @@ Environment variables:
   to the events), and to retire facts a newer note contradicts (the old note is kept, marked as
   true until the newer one's date). Brain sleeps on its own once a day after 30 idle minutes
   (Settings → Memory).
+- **Reflection** (with every deep sleep, or Memory page → Sleep → *Reflect*, or `brain reflect --now`): the
+  memory model reads recent exchanges, from chats and from Claude Code sessions that got notes or where you
+  corrected something, with what you said next. It acts on its own, nothing waits for approval:
+  - a note that helped gets stronger, one that misled gets weaker (its history says why), and one that
+    sessions get again and again without using it is offered less;
+  - a correction made twice, or one standing instruction ("always", "from now on"), becomes a *lesson*: a
+    note of its own, for one project or for everywhere. A session's first prompt, and every chat message,
+    comes with up to three that apply. Only words you typed count, not text you pasted. A lesson never
+    grants permission: "without asking", or skipping a check, is dropped, and a habit such as pushing or
+    deleting stays in the project you asked it for;
+  - what memory could not answer is listed as an open question until a later note answers it.
+
+  The Memory page shows the lessons, the open questions and a journal of every change. The first reflection
+  also reads corrections from sessions learned earlier. One on its own reads at most 24 exchanges (up to 4
+  model calls), one you start 48 (up to 7). It is off in demo mode, and has a switch in Settings → Memory.
 - **Knowledge graph**: force-directed graph of notes and links. The ten most linked notes are always
   named, and notes can be colored by kind, project or topic (press a color to see only its notes).
   Dashed links were made only because two notes read alike; they count half in recall. The notes
@@ -292,7 +309,8 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             bridge (recall and learning for other agents), cli (the brain command),
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
             redact (secrets are removed on save), linking (links for many notes in one call),
-            vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
+            vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep),
+            reflect (looking back: verdicts, lessons, open questions), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI

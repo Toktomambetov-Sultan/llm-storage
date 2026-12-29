@@ -465,6 +465,7 @@ const App = {
         <label class="check-row"><input type="checkbox" id="s-evo" ${s.evolution ? 'checked' : ''}><span>Memory evolution<br><small class="meta">A new note may update the context and tags of notes it links to (A-MEM).</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-asleep" ${s.auto_sleep ? 'checked' : ''}><span>Sleep on its own<br><small class="meta">Once a day, after 30 minutes with nothing happening: merge duplicates and link close notes.</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-adeep" ${s.auto_deep_sleep ? 'checked' : ''}><span>Deep sleep<br><small class="meta">Then also turn related events into lasting facts and retire facts that newer ones contradict. A few calls to the memory model.</small></span></label>
+        <label class="check-row"><input type="checkbox" id="s-reflect" ${s.auto_reflect ? 'checked' : ''}><span>Reflect<br><small class="meta">With every deep sleep, look back at recent answers: notes that misled get weaker, and your corrections become lessons that new sessions start with.</small></span></label>
       </div>
       <div class="set-sec"><h4>Claude Code sessions</h4>
         <p class="meta">With the hook installed (<code>brain hook install</code>), every Claude Code session on this computer can use this memory.</p>
@@ -495,6 +496,7 @@ const App = {
         $('#s-alearn', root).onchange = e => save({ agent_learn: e.target.checked });
         $('#s-asleep', root).onchange = e => save({ auto_sleep: e.target.checked });
         $('#s-adeep', root).onchange = e => save({ auto_deep_sleep: e.target.checked });
+        $('#s-reflect', root).onchange = e => save({ auto_reflect: e.target.checked });
         $('#s-backend', root).onchange = async e => { await save({ backend: e.target.value, force_demo: false }); await App.poll(); App.openSettingsAgain(); };
         const keyIn = $('#s-key', root);
         const saveKey = async () => {

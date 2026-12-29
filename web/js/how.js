@@ -504,7 +504,32 @@ scenes.sleep = async (K, st) => {
   await K.show(m, { d: 400 });
 };
 
-// 9. Three sources, one filter: what was said becomes notes
+// 9. Looking back: the same correction twice becomes a lesson; the note that misled gets weaker
+scenes.reflect = async (K, st) => {
+  K.el('lbl', 'What happened', 5, 5, { center: false });
+  K.el('lbl', 'What Brain takes from it', 58, 5, { center: false });
+  const said = [['Monday', '“You forgot to push”', 13], ['Tuesday', '“Push after each change”', 33], ['Wednesday', '“No, we left Heroku”', 53]].map(([d, t, y]) =>
+    K.el('card', `<span class="c">${d}</span><span class="t">${t}</span>`, 5, y, { center: false, w: 36, hidden: true }));
+  for (const c of said) { await K.show(c, { d: 350 }); await K.wait(250); }
+  const bad = K.el('card', '<div class="row"><span class="kind semantic">semantic</span><span class="t">The shop runs on Heroku</span></div>', 58, 53, { center: false, w: 37 });
+  await K.wait(500);
+  await Promise.all([20, 40].map((y, i) => K.drawLine(K.line(41, y, 50, y, { draw: true, color: '#a5a6ff', w: 2.5 }), 300 + i * 80)));
+  await K.drawLine(K.line(50, 20, 50, 40, { draw: true, color: '#a5a6ff', w: 2.5 }), 250);
+  await K.drawLine(K.line(50, 30, 58, 30, { draw: true, color: '#a5a6ff', w: 2.5 }), 200);
+  const lesson = K.el('card', '<div class="row"><span class="kind procedural">lesson</span><span class="t">Push after each change</span></div>', 58, 23, { center: false, w: 37, hidden: true });
+  await K.pop(lesson, { d: 450 });
+  await K.wait(500);
+  await K.drawLine(K.line(41, 60, 58, 60, { draw: true, color: '#d9534f', w: 2.5 }), 350);
+  const chip = document.createElement('span'); chip.className = 'chip kw'; chip.textContent = 'weaker';
+  $('.row', bad).appendChild(chip);
+  await K.anim(bad, [{ opacity: 1 }, { opacity: .45 }], { d: 700 });
+  bad.style.opacity = .45;
+  await K.wait(500);
+  const next = K.el('judge', 'Thursday’s session starts with: Push after each change', 50, 86, { hidden: true });
+  await K.show(next, { d: 450 });
+};
+
+// 10. Three sources, one filter: what was said becomes notes
 scenes.sources = async (K, st) => {
   const src = [['This chat', 'after every reply', 13], ['Claude Code', 'when a session goes quiet', 38], ['claude.ai', 'from your export', 63]].map(([t, c, y]) =>
     K.el('card', `<span class="t">${t}</span><span class="c">${c}</span>`, 4, y, { center: false, w: 27 }));
@@ -547,7 +572,7 @@ scenes.sources = async (K, st) => {
   await K.show(verdict, { d: 400 });
 };
 
-// 10. A Claude Code prompt gets the notes that fit, and only those
+// 11. A Claude Code prompt gets the notes that fit, and only those
 scenes.agents = async (K, st) => {
   const term = K.el('term', '<div class="term-top"><i></i><i></i><i></i><span>Claude Code</span></div>', 4, 7, { center: false, w: 45, style: { height: '86%' } });
   const line = (cls, html = '') => { const d = document.createElement('div'); d.className = 'tl ' + cls; d.innerHTML = html; term.appendChild(d); return d; };
@@ -582,7 +607,7 @@ scenes.agents = async (K, st) => {
   await K.show(tools, { d: 400 });
 };
 
-// 11. Three branches, mostly the same lines: only new ones go into the library
+// 12. Three branches, mostly the same lines: only new ones go into the library
 scenes.repos = async (K, st) => {
   const COLS = [['main', 4, 0], ['fix/refunds', 26, 1], ['feat/vouchers', 48, 2]], LEN = [82, 60, 74, 48, 68, 78, 56];
   const y = i => 25 + i * 5.6;
@@ -620,7 +645,7 @@ scenes.repos = async (K, st) => {
   await K.show(hit, { d: 450 });
 };
 
-// 12. Illustrative chart: tokens per reply with and without memory
+// 13. Illustrative chart: tokens per reply with and without memory
 scenes.measure = async (K, st) => {
   const X0 = 11, X1 = 92, Y0 = 16, Y1 = 80, T = 60, MAX = 25000;
   const sx = t => X0 + ((t - 1) / (T - 1)) * (X1 - X0);

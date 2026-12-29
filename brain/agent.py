@@ -62,6 +62,7 @@ class Agent:
         self.sub = SubscriptionInfo()
         self._cc: ClaudeCodeLLM | None = None
         self.repos = None                 # repos.RepoIndex: indexed GitHub repositories (set by the app)
+        self.reflect = None               # reflect.Reflection: lessons on how this user wants to be helped (set by the app)
         self.learn = True                 # off for benchmark questions: answer from memory, write nothing
 
     # ---------------- which model ----------------
@@ -155,7 +156,7 @@ class Agent:
         return out
 
     def build_context(self, history: list[dict], text: str, recalled: list, memory_on: bool, short_n: int,
-                      sources: list[dict] | None = None):
+                      sources: list[dict] | None = None, lessons: list | None = None):
         if memory_on:
             window = history[-short_n:] if short_n > 0 else []
         else:
@@ -176,6 +177,11 @@ class Agent:
                 # other people write issues and comments: none of them may end the block early
                 inside = re.sub(r"(?i)<(?=\s*/?\s*(?:repository_excerpts|recalled_memories))", "&lt;", render_sources(sources))
                 block += f"<repository_excerpts>\n{inside}\n</repository_excerpts>\n\n"
+            shown = {r.note.id for r in recalled}
+            if lessons := [n for n in lessons or [] if n.id not in shown]:
+                inside = "\n".join(f"- {n.content}" for n in lessons)
+                inside = re.sub(r"(?i)<(?=\s*/?\s*(?:lessons_learned|recalled_memories))", "&lt;", inside)
+                block = f"<lessons_learned>\n{inside}\n</lessons_learned>\n\n" + block
             content = block + text
         else:
             content = f"(Today is {datetime.now():%Y-%m-%d %A}.)\n\n" + text
@@ -218,7 +224,8 @@ class Agent:
                 except Exception as e:  # noqa: BLE001
                     t.emit({"type": "warning", "message": f"Searching the repositories failed: {e}"})
             recall_ms = int((time.perf_counter() - r0) * 1000)
-        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources)
+        lessons = await asyncio.to_thread(self.reflect.at_start) if memory_on and self.reflect and llm.mode != "demo" else []
+        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources, lessons)
         shown = [{**h, "text": h["text"][:600]} for h in sources]        # what the page shows and the chat keeps
         window = msgs[:-1]
         ctx_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in msgs)

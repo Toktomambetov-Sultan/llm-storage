@@ -36,7 +36,7 @@ const NoteView = {
         <dt>Keywords</dt><dd>${n.keywords.map(esc).join(', ') || '–'}</dd>
         <dt>Created</dt><dd>${App.when(n.created)}</dd>
         <dt>Updated</dt><dd>${App.when(n.updated)}</dd>
-        <dt>From</dt><dd>${n.origin?.via === 'mcp' ? `Saved by an agent${n.origin.project ? ` in ${esc(n.origin.project)}` : ''}${n.origin.date ? `, ${App.when(n.origin.date)}` : ''}` : n.origin?.via === 'sleep' ? `Drawn during sleep from ${(n.origin.from || []).length} events` : n.origin?.via === 'troubleshooting' ? `Troubleshooting case ${esc(n.origin.case || '')}${n.origin.project ? ` · ${esc(n.origin.project)}` : ''}` : n.origin?.app ? `${n.origin.app === 'claude-code' ? 'Claude Code' : 'claude.ai'}${n.origin.project && n.origin.project !== 'claude.ai' ? ` · ${esc(n.origin.project)}` : ''} · “${esc(n.origin.conversation || '')}”${n.origin.date ? `, ${App.when(n.origin.date)}` : ''} <a href="#/import">(imported)</a>` : n.source_chat === 'manual' ? 'Added by hand' : n.source_chat ? `<a href="#/chat/${n.source_chat}">a chat</a>` : '–'}</dd>
+        <dt>From</dt><dd>${n.origin?.via === 'mcp' ? `Saved by an agent${n.origin.project ? ` in ${esc(n.origin.project)}` : ''}${n.origin.date ? `, ${App.when(n.origin.date)}` : ''}` : n.origin?.via === 'sleep' ? `Drawn during sleep from ${(n.origin.from || []).length} events` : n.origin?.via === 'reflection' ? `Learned by reflection${n.origin.project ? `, for ${esc(n.origin.project)}` : ''}${n.origin.date ? `, ${App.when(n.origin.date)}` : ''}` : n.origin?.via === 'troubleshooting' ? `Troubleshooting case ${esc(n.origin.case || '')}${n.origin.project ? ` · ${esc(n.origin.project)}` : ''}` : n.origin?.app ? `${n.origin.app === 'claude-code' ? 'Claude Code' : 'claude.ai'}${n.origin.project && n.origin.project !== 'claude.ai' ? ` · ${esc(n.origin.project)}` : ''} · “${esc(n.origin.conversation || '')}”${n.origin.date ? `, ${App.when(n.origin.date)}` : ''} <a href="#/import">(imported)</a>` : n.source_chat === 'manual' ? 'Added by hand' : n.source_chat ? `<a href="#/chat/${n.source_chat}">a chat</a>` : '–'}</dd>
         <dt>File</dt><dd class="mono">${esc(n.path)}</dd>
       </dl></div>
       ${n.history.length ? `<div class="nv-sec"><h4>History</h4><div class="hist">${n.history.map(h => `<div><span class="meta">${App.when(h.at)}</span> · ${esc(h.what)}${h.before ? `<details><summary>Text before</summary><p>${esc(h.before)}</p></details>` : ''}</div>`).join('')}</div></div>` : ''}
@@ -110,6 +110,10 @@ const MemoryPage = {
         <div class="row"><input type="search" id="m-test" placeholder="e.g. What do you know about my family?" aria-label="Recall test query"><button id="m-test-go" class="primary">Recall</button></div>
         <div id="m-test-out"></div>
       </div>
+      <details class="reflect" id="m-reflect"${this.reflectOpen ? ' open' : ''}>
+        <summary>${icon('evolve')}<b>Reflection</b><span class="meta grow" id="m-reflect-line">Looking…</span>${icon('down', 'fold')}</summary>
+        <div id="m-reflect-body"></div>
+      </details>
       <div class="toolbar">
         <div class="search">${icon('search')}<input type="search" id="m-q" placeholder="Search notes" aria-label="Search notes" value="${esc(this.q)}"></div>
         <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ['episodic', 'Episodic'], ['semantic', 'Semantic'], ['procedural', 'Procedural']].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
@@ -124,7 +128,8 @@ const MemoryPage = {
     $('#m-add').onclick = () => this.add();
     $('#m-sleep').onclick = e => App.menu(e.currentTarget, [
       { label: 'Light sleep', sub: 'Merge duplicates, link close notes. No model.', icon: 'sleep', run: () => this.sleep(false) },
-      { label: 'Deep sleep', sub: 'Also turn events into lasting facts and retire contradicted ones. A few memory-model calls.', icon: 'spark', run: () => this.sleep(true) },
+      { label: 'Deep sleep', sub: 'Also reflect, turn events into lasting facts and retire contradicted ones. A few memory-model calls.', icon: 'spark', run: () => this.sleep(true) },
+      { label: 'Reflect', sub: 'Look back at recent answers: which notes helped or misled, and what your corrections teach. Part of deep sleep too.', icon: 'evolve', run: () => this.reflect() },
     ]);
     $('#m-more').onclick = e => App.menu(e.currentTarget, [
       { label: 'Rebuild index from files', sub: 'After editing the markdown files by hand', icon: 'refresh', run: () => this.reindex() },
@@ -135,7 +140,77 @@ const MemoryPage = {
     const test = () => this.test();
     $('#m-test-go').onclick = test;
     $('#m-test').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); test(); } };
+    $('#m-reflect').ontoggle = e => { this.reflectOpen = e.target.open; };
     this.refresh();
+    this.loadReflection();
+  },
+
+  // ---- reflection: what Brain learned from looking back at how it did ----
+  async loadReflection() {
+    const line = $('#m-reflect-line');
+    if (!line) return;
+    let v;
+    try { v = await App.api('GET', '/api/memory/reflection'); }
+    catch (e) { line.textContent = e.message; return; }
+    if (!document.contains(line)) return;
+    const s = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+    const last = v.journal[0];
+    line.textContent = last ? `${s(v.lessons.length, 'lesson')}, ${s(v.gaps.length, 'open question')}. Last looked back ${App.when(last.at)}.`
+      : v.lessons.length ? s(v.lessons.length, 'lesson') : 'Brain looks back once a day at how its notes did and learns from your corrections. Nothing yet.';
+    const noteBtn = x => `<button class="rf-note" data-note="${x.id}">${esc(x.title)}</button>`;
+    const entry = e => {
+      const bits = [];
+      if (e.helped) bits.push(`${s(e.helped, 'note')} helped`);
+      if (e.misled) bits.push(`${s(e.misled, 'note')} misled`);
+      if (e.gaps.length) bits.push(`${s(e.gaps.length, 'question')} without an answer`);
+      const rows = [...e.lessons.map(x => `<li>${x.updated ? 'Sharpened' : 'Learned'} ${noteBtn(x)}</li>`),
+        ...e.weakened.map(x => `<li>Weakened ${noteBtn(x)}${x.why ? `: ${esc(x.why)}` : ''}</li>`),
+        ...e.answered.map(x => `<li>“${esc(x.question)}” is now answered by ${noteBtn(x)}</li>`)];
+      return `<div class="rf-entry"><div><b>${App.when(e.at)}</b> <span class="meta">${s(e.read, 'exchange')} read${bits.length ? ': ' + bits.join(', ') : ''}</span></div>
+        ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}${rows.length ? `<ul>${rows.join('')}</ul>` : ''}${e.error ? `<p class="meta">Stopped early: ${esc(e.error)}. The rest is read next time.</p>` : ''}</div>`;
+    };
+    const body = $('#m-reflect-body');
+    body.innerHTML = `
+      <section><h4>Lessons</h4>${v.lessons.length ? `<p class="meta">Every new session and chat starts with the strongest of these that apply to it.</p><div class="rf-list">${v.lessons.map(x => `<button class="rf-lesson" data-note="${x.id}"><b>${esc(x.title)}</b><span>${esc(x.content)}</span><span class="chip">${esc(x.project || 'everywhere')}</span></button>`).join('')}</div>` : '<p class="meta">None yet. When you correct the same thing twice, or say “always” or “from now on”, it becomes a lesson.</p>'}</section>
+      ${v.gaps.length ? `<section><h4>What I couldn’t answer</h4><div class="rf-list">${v.gaps.map(g => `<div class="rf-gap"><span class="grow">${esc(g.question)}</span><button data-answer="${g.id}">Answer</button><button class="icon-btn" data-drop="${g.id}" title="Not important" aria-label="Remove this question">${icon('x')}</button></div>`).join('')}</div></section>` : ''}
+      ${v.journal.length ? `<section><h4>Journal</h4>${v.journal.map(entry).join('')}</section>` : ''}
+      <div class="row"><button id="m-reflect-now"${v.running ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Reflecting…' : `${icon('evolve')} Reflect now`}</button><span class="meta">${v.waiting ? `${s(v.waiting, 'exchange')} waiting to be read` : 'Everything so far has been read'}</span></div>`;
+    $$('[data-note]', body).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
+    $('#m-reflect-now').onclick = () => this.reflect();
+    $$('[data-drop]', body).forEach(b => b.onclick = () => this.dropGap(b.dataset.drop));
+    $$('[data-answer]', body).forEach(b => b.onclick = () => this.answerGap(v.gaps.find(g => g.id === b.dataset.answer)));
+  },
+
+  async dropGap(id) {
+    try { await App.api('DELETE', `/api/memory/reflection/gaps/${id}`); }
+    catch (e) { if (e.status !== 404) App.flash(e.message, { bad: true }); }
+    this.loadReflection();
+  },
+
+  async answerGap(g) {
+    const text = await App.ask({ title: g.question, text: 'Your answer becomes a note.', input: true, textarea: true, okText: 'Save' });
+    if (text === null) return;
+    if (!text.trim()) return App.flash('The answer is empty.', { bad: true });
+    try {
+      await App.api('POST', '/api/memory/notes', { content: `Answer to the question “${g.question.replace(/[?\s]+$/, '')}”: ${text.trim()}` });
+      App.flash('Remembered');
+      App.poll(); this.refresh();
+    } catch (e) { return App.flash(e.message, { bad: true }); }
+    this.dropGap(g.id);
+  },
+
+  async reflect() {
+    const box = $('#m-reflect'), b = $('#m-reflect-now');
+    box.open = true;
+    if (b) { b.disabled = true; b.innerHTML = '<span class="spinner"></span> Reflecting…'; }
+    $('#m-reflect-line').textContent = 'Looking back at recent answers…';
+    try {
+      const r = await App.api('POST', '/api/memory/reflect');
+      const n = r.lessons?.length || 0;
+      App.flash(r.skipped || (!r.read ? 'Nothing new to look back at' : `Read ${r.read} exchange${r.read === 1 ? '' : 's'}: ${n} lesson${n === 1 ? '' : 's'}, ${r.misled} note${r.misled === 1 ? '' : 's'} misled`));
+      App.poll(); this.refresh();
+    } catch (e) { App.flash(e.message, { bad: true }); }
+    this.loadReflection();
   },
 
   unmount() { this._io?.disconnect(); },
@@ -254,6 +329,8 @@ const MemoryPage = {
       if (c.merged) parts.push(`merged ${c.merged} duplicate${c.merged === 1 ? '' : 's'}`);
       if (c.linked) parts.push(`found ${c.linked} new link${c.linked === 1 ? '' : 's'}`);
       if (c.faded) parts.push(`${c.faded} faded note${c.faded === 1 ? '' : 's'}`);
+      if (r.reflection?.lessons) parts.push(`${r.reflection.lessons} lesson${r.reflection.lessons === 1 ? '' : 's'} learned`);
+      if (r.reflection) this.loadReflection();
       App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }
