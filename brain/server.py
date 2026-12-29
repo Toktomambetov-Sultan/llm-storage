@@ -398,8 +398,7 @@ async def add_note(body: NoteIn):
         origin = None
         if body.cwd:
             from .importer import project_name
-            origin = {"app": "claude-code", "project": project_name(body.cwd), "via": "mcp", "date": N.now_iso(),
-                      "review": "pending"}
+            origin = {"app": "claude-code", "project": project_name(body.cwd), "via": "mcp", "date": N.now_iso()}
         events, _ = await S.memory.add_manual(S.agent.llm(), text, s.memory_model, s.link_k, s.evolution, body.kind, origin)
     except LLMError as e:
         raise HTTPException(502, str(e))
@@ -426,36 +425,8 @@ def edit_note(nid: str, body: NoteIn):
         n.keywords = [t.strip()[:40] for t in body.keywords if t.strip()][:12]
     if body.context is not None:
         n.context = body.context.strip()[:500]
-    n.review = ""                       # edited by the user: looked at
     S.memory.save(n)
     return get_note(nid)
-
-
-@app.get("/api/memory/review")
-def review_queue():
-    """Notes learned on their own (Claude Code sessions, agents via MCP) that the user hasn't looked at.
-    They are used for recall already; here they can be kept, edited or deleted."""
-    s = config.load_settings()
-    notes = sorted((n for n in S.store.all_notes() if n.review == "pending"), key=lambda n: n.created, reverse=True)
-    views = [{**S.memory.note_view(n, s.half_life_days), "source": S.memory.source_of(n)} for n in notes]
-    return {"notes": views, "count": len(views), "since": views[-1]["created"] if views else None}
-
-
-class ReviewIn(BaseModel):
-    ids: list[str] | None = None        # none: every pending note
-
-
-@app.post("/api/memory/review/approve")
-def review_approve(body: ReviewIn):
-    want = set(body.ids) if body.ids is not None else None
-    done = 0
-    for n in S.store.all_notes():
-        if n.review == "pending" and (want is None or n.id in want):
-            n.review = ""
-            n.history.append({"at": N.now_iso(), "what": "kept after review"})
-            S.memory.save(n, reembed=False)
-            done += 1
-    return {"approved": done, "left": sum(1 for n in S.store.all_notes() if n.review == "pending")}
 
 
 @app.delete("/api/memory/notes/{nid}")

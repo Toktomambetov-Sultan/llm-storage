@@ -82,7 +82,7 @@ Environment variables:
 - **Memory**: browse, search, filter and sort notes; open, edit or delete one (its backlinks
   are cleaned up); add a memory by hand; test recall; run sleep; reindex from files; erase.
   Notes Brain learned on its own (from Claude Code sessions, or saved by an agent over MCP) are
-  used for recall at once and wait in a **To review** list, where you keep, edit or delete them.
+  kept automatically, like any other note.
 - **Sleep**: *light* sleep merges near-duplicates and links close notes, with no model. *Deep*
   sleep also asks the memory model to turn clusters of related events into lasting facts (linked
   to the events), and to retire facts a newer note contradicts (the old note is kept, marked as
@@ -210,7 +210,7 @@ Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook doe
   existing note would have helped, 34% got it, and 9% of 34 that needed none got one anyway. If the
   re-ranker is not ready or takes too long, a similarity gate stands in.
   Notes another note replaced are left out, a note is given once per session (again after the session
-  is compacted), notes you haven't reviewed are marked, and the whole addition stays under about 1,600
+  is compacted), and the whole addition stays under about 1,600
   characters. If nothing fits, nothing is added.
 - **Was it used?** When a session is learned, Brain checks whether each reply repeated the notes it
   was given; Metrics shows the share (a rough, free precision signal for the hook). Notes that replies
@@ -248,7 +248,7 @@ All of these go through the HTTP API (`BRAIN_URL`, default http://127.0.0.1:4800
 
 `brain mcp install` registers Brain as an MCP server for Claude Code (user scope), so a session can
 call it on purpose instead of only getting what the hook adds: `recall`, `remember` (saved for the
-project the session works in, and listed for review), `get_note`, `forget`, and `search_repo` and
+project the session works in), `get_note`, `forget`, and `search_repo` and
 `read_repo` for GitHub repositories.
 `brain mcp uninstall` removes it; `brain mcp` runs the server on stdio.
 

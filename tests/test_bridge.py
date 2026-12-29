@@ -305,31 +305,23 @@ def test_troubleshooting_cases_become_notes_and_follow_their_status(client, tmp_
     assert r["removed"] == 1 and client.server.S.memory.store.get_note(pg["id"]) is None
 
 
-def test_notes_learned_on_their_own_wait_for_review_but_are_recalled(client):
-    assert client.get("/api/memory/review").json()["count"] == 0
+def test_notes_learned_on_their_own_are_kept_without_asking(client):
     client.put("/api/settings", json={"settings": {"agent_idle_min": 0}})
     client.post("/api/agent/learn", json={"transcript": str(client.root / "C--work-shop" / "s1.jsonl"), "final": True})
     assert client.post("/api/agent/learn/run").json()["started"] is True
     wait_done(client)
-    q = client.get("/api/memory/review").json()
-    assert q["count"] >= 1 and q["since"], q
-    first = q["notes"][0]
-    assert first["review"] == "pending" and first["source"] == "shop"
-
-    r = client.post("/api/agent/recall", json={"query": "How does the shop deploy? Helm", "cwd": "C:/work/shop",
-                                               "min_score": 0}).json()
-    assert any(n["id"] == first["id"] for n in r["notes"]), r        # used before it is reviewed
-
-    r = client.post("/api/memory/review/approve", json={"ids": [first["id"]]}).json()
-    assert r["approved"] == 1 and r["left"] == q["count"] - 1
-    assert client.get(f"/api/memory/notes/{first['id']}").json()["review"] == ""
-    client.post("/api/memory/review/approve", json={})
-    assert client.get("/api/memory/review").json()["count"] == 0
+    notes = client.get("/api/memory/notes").json()["notes"]
+    assert notes and all("review" not in n for n in notes)
+    r = client.post("/api/agent/recall", json={"query": "How does the shop deploy? Helm", "cwd": "C:/work/shop", "min_score": 0}).json()
+    assert r["notes"] and "reviewed" not in r["context"].lower()
 
 
-def test_notes_the_user_imports_need_no_review(client):
-    learn_all(client)
-    assert client.server.S.store.note_count() and client.get("/api/memory/review").json()["count"] == 0
+def test_a_note_that_was_waiting_for_review_is_a_normal_note_now():
+    from brain import notes as N
+    old = N.to_markdown(N.Note(id="n1", content="The shop deploys with helm.")).replace("---\n", "---\nreview: pending\n", 1)
+    assert "review: pending" in old
+    n = N.from_markdown(old)
+    assert n.content == "The shop deploys with helm." and "review" not in N.to_markdown(n)
 
 
 class FakeReranker:

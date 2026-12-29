@@ -157,7 +157,7 @@ class MemorySystem:
 
     @_locked
     def save(self, n: Note, vec: np.ndarray | None = None, reembed: bool = True) -> None:
-        """reembed=False: only fields the vector doesn't read changed (review state); keep the vector."""
+        """reembed=False: only fields the vector doesn't read changed; keep the vector."""
         n.updated = N.now_iso()
         if scrub(n):                      # every way of saving a note comes through here
             vec, reembed = None, True     # the vector was made from the text with the secret
@@ -441,11 +441,10 @@ class MemorySystem:
             return events
 
         origin = dict(origin or {})
-        review = origin.pop("review", "")
         n = Note(id=N.new_id(), content=d.content.strip(), title=d.title.strip()[:120].rstrip(" ,;:-") or d.content[:60],
                  kind=d.kind, keywords=[k for k in d.keywords if k][:10], tags=[t for t in d.tags if t][:6],
                  context=d.context.strip(), importance=float(min(max(d.importance, 0.0), 1.0)),
-                 source_chat=chat_id, origin=origin, review=review)
+                 source_chat=chat_id, origin=origin)
         if created:                       # an imported note keeps the date it was said
             n.created = n.last_accessed = created
         links = []

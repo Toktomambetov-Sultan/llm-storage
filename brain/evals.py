@@ -393,7 +393,7 @@ class Evals:
                 imp.dir = sub / "imports"
                 imp.state_path = imp.dir / "state.json"
                 imp.state = {"conversations": {}}
-                imp.job = {"current": [], "log": [], "review": False, "tokens": {"input": 0, "output": 0},
+                imp.job = {"current": [], "log": [], "tokens": {"input": 0, "output": 0},
                            "parts": {"done": 0, "total": 0, "failed": 0},
                            "notes": {"created": 0, "merged": 0, "superseded": 0, "skipped": 0, "links": 0}}
                 link_lock = asyncio.Lock()

@@ -1,4 +1,4 @@
-"""What the hook adds over a whole session: nothing twice, not too much, in time, and marked when unchecked."""
+"""What the hook adds over a whole session: nothing twice, not too much, and in time."""
 import json
 import time
 
@@ -16,7 +16,7 @@ def shop(client):  # noqa: F811
     m.reranker = FakeReranker()
     for i in range(12):
         m.save(N.Note(id=N.new_id(), title=f"Helm chart {i}", content=f"The shop deploys helm chart number {i}. " + f"detail{i} " * 60,
-                      origin={"app": "claude-code", "project": "shop"}, review="pending" if i % 2 else ""))
+                      origin={"app": "claude-code", "project": "shop"}))
     yield client
     m.reranker = None
 
@@ -63,13 +63,9 @@ def test_a_changed_note_is_given_again_and_the_list_survives_a_restart(shop):
     assert n.id in seen
 
 
-def test_the_added_text_has_a_limit_and_marks_unreviewed_notes(shop):
+def test_the_added_text_has_a_limit(shop):
     r = ask(shop)
     assert 1 <= len(r["notes"]) < 5 and len(r["context"]) < 2300
-    lines = {x.split("**")[1]: x for x in r["context"].splitlines()[1:]}
-    for n in r["notes"]:
-        assert (", not reviewed)" in lines[n["title"]]) is (not n["reviewed"])
-    assert {n["reviewed"] for n in r["notes"]} == {True, False}
 
 
 def test_a_slow_reranker_gives_way_to_the_similarity(shop, monkeypatch):

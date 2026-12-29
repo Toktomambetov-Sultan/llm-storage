@@ -263,8 +263,7 @@ class Bridge:
         rows.sort(key=lambda x: -x[0])
         rows = [x for x in rows if x[0] >= min_score][:k]
         notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind,
-                  "source": src, "created": r.note.created, "score": round(score, 3),
-                  "reviewed": r.note.review != "pending"} for score, src, r in rows]
+                  "source": src, "created": r.note.created, "score": round(score, 3)} for score, src, r in rows]
         if strict:
             notes = fit(notes)
         if strict and transcript and notes and time.perf_counter() - t0 < HOOK_DEADLINE:
@@ -325,7 +324,7 @@ class Bridge:
                 keys.append(conv.key)
         if not keys:
             return None
-        job = self.importer.start(keys, review=True)
+        job = self.importer.start(keys)
         job["source"] = "agents"
         self.stats["learned_sessions"] += len(keys)
         self.stats["last_learned"] = time.time()
@@ -386,9 +385,9 @@ def render(notes: list[dict], project: str) -> str:
     if not notes:
         return ""
     head = ("Brain (long-term memory from earlier sessions) recalled these notes. They may be out of date: "
-            "check anything you act on against the code. \"Not reviewed\": saved automatically, not yet checked by the user.")
+            "check anything you act on against the code.")
     lines = [head]
     for n in notes:
         where = "this project" if project and n["source"] == project else n["source"]
-        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}{'' if n.get('reviewed', True) else ', not reviewed'}): {clip(n['content'])}")
+        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}): {clip(n['content'])}")
     return "\n".join(lines)
