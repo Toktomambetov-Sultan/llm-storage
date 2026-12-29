@@ -29,6 +29,8 @@ MODELS = {
 }
 MODEL = os.environ.get("BRAIN_RERANK_MODEL", MULTILINGUAL_MODEL)
 THREADS = max(1, min(8, os.cpu_count() or 1))      # see embed.THREADS
+# the multilingual model is large enough to gain from more: 8 notes took 1.29 s on 8 threads, 0.68 s on 16 (24 cores)
+THREADS_LARGE = max(1, min(16, (os.cpu_count() or 1) * 2 // 3))
 
 
 def sigmoid(x: float) -> float:
@@ -51,7 +53,7 @@ class Reranker:
         try:
             from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-            m = TextCrossEncoder(self.model_id, threads=THREADS)
+            m = TextCrossEncoder(self.model_id, threads=THREADS_LARGE if self.model_id == MULTILINGUAL_MODEL else THREADS)
             list(m.rerank("warm up", ["warm up"]))
             with self._lock:
                 self._m = m

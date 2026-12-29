@@ -33,7 +33,7 @@ MIN_SCORE = 0.25            # below this a note is noise for an agent that did n
 # keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt. The re-ranker
 # judges that; when it isn't loaded or takes too long, the embedding similarity does. Each model's limits
 # are measured with `python -m brain.retrieval_eval run` and kept with the model (hook_t in embed, rerank).
-RERANK_BUDGET = 1.8         # seconds; the hook gives up after 2.5 and would then add nothing
+RERANK_BUDGET = 1.5         # seconds; the hook gives up after 2.5 and would then add nothing
 HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
 HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
 NOTE_CHARS = 450

@@ -51,8 +51,11 @@ With neither, the app runs in **demo mode**: an offline rule-based engine stands
 model, so you can try the whole interface for free.
 
 Models (changeable in Settings): answers use `claude-opus-5-6`, and memory operations use
-`claude-haiku-5-5`. Embeddings run locally (`all-MiniLM-L6-v2` via fastembed, downloaded on
-first start; a hashing embedder is used until it is ready).
+`claude-haiku-5-5`. Search runs locally with multilingual models (via fastembed), so a question in
+Russian finds a note in English: `paraphrase-multilingual-MiniLM-L12-v2` for meaning and
+`bge-reranker-v2-m3` to judge what was found. The first start downloads about 0.8 GB; until they are
+ready a simple word-based search is used. Running, Brain takes about 2 GB of memory. For less, set
+`BRAIN_EMBED_MODEL=all-MiniLM-L6-v2` and `BRAIN_RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-v2` (English only).
 
 Environment variables:
 
@@ -61,6 +64,8 @@ Environment variables:
 | `BRAIN_PORT` | `4800` | Port to listen on (always `127.0.0.1`) |
 | `BRAIN_ALLOWED_HOSTS` | | Extra host names Brain answers to, comma separated. By default only this computer's own (`127.0.0.1`, `localhost`); requests from other websites are refused |
 | `BRAIN_DATA` | `./data` | Folder for notes, index, chats, settings and the saved key |
+| `BRAIN_BACKUP` | `~/.brain-backup` | Folder for the notes' history (see Backup); `off` turns it off |
+| `BRAIN_EMBED_MODEL`, `BRAIN_RERANK_MODEL` | multilingual | The local search models |
 | `ANTHROPIC_API_KEY` | | API key (takes precedence over the saved one) |
 | `BRAIN_NO_MODEL` | | `1` skips loading the embedding model (hashing embedder only) |
 | `BRAIN_DEMO_DELAY` | `0.012` | Seconds per word when demo mode streams a reply |
@@ -83,8 +88,10 @@ Environment variables:
   to the events), and to retire facts a newer note contradicts (the old note is kept, marked as
   true until the newer one's date). Brain sleeps on its own once a day after 30 idle minutes
   (Settings → Memory).
-- **Knowledge graph**: force-directed graph of notes and links. The notes recalled last are
-  highlighted.
+- **Knowledge graph**: force-directed graph of notes and links. The ten most linked notes are always
+  named, and notes can be colored by kind, project or topic (press a color to see only its notes).
+  Dashed links were made only because two notes read alike; they count half in recall. The notes
+  recalled last are highlighted.
 - **Metrics**: memory on vs off, context vs whole chat, latency, cost, and per-turn details,
   with a chart and a table view.
 - **Benchmark** (on the Metrics page): a scripted user states 16 things over 4 sessions, then
@@ -102,8 +109,10 @@ Environment variables:
   - **Your history**: questions about your own notes (`python -m brain.retrieval_eval generate`
     writes them with the memory model), asked among a copy of your memory.
 
-  `python -m brain.retrieval_eval run` compares embedding models, re-ranking and hook thresholds on
-  those questions without any model calls; its results set the defaults below.
+  `python -m brain.retrieval_eval harden` adds harder cases with the memory model: the same questions in
+  Russian and in mixed languages, and prompts from your real sessions. `python -m brain.retrieval_eval run`
+  then compares search models, re-ranking and thresholds on all of them without any model calls; its
+  results set the defaults below.
 
 - **Import**: turns past conversations with Claude into memories (see below).
 
@@ -124,8 +133,8 @@ Only what was said is read: messages you typed and Claude's text replies. Tool c
 thinking, injected instructions, skill text, subagent reports, background-task notices, compaction
 summaries, scripted prompts, and the copies a forked session makes are all left out. So are sessions in
 temporary folders. Passwords, API keys, tokens, private keys and credentials in URLs are replaced with
-`[removed]` before a model sees the text. The model is also told not to keep secrets, and its notes are
-checked again before they're saved.
+`[removed]` before a model sees the text. The model is also told not to keep secrets, and every note is
+checked again when it is saved, wherever it comes from.
 
 Each conversation is cut into parts of about 24,000 characters, oldest first. Each part takes two calls
 to the memory model:
@@ -141,6 +150,19 @@ Progress is saved after every part (`data/imports/state.json`), so you can stop 
 and resume it. If a usage limit is hit, the import pauses and nothing is lost. Importing again later
 only reads what was said since. *Forget imported* deletes exactly the notes the importer created.
 Erasing all memory resets the import state too.
+
+## Backup
+
+After every sleep, and with `brain backup now`, the notes are committed to a git repository of their own
+in `~/.brain-backup`, outside the data folder. It has no remote: nothing leaves this computer.
+
+```sh
+brain backup                             # where it is and the last commits
+brain backup restore n-20260101-abcdef [commit]     # bring a note back as it was
+```
+
+A note you delete is taken out of that history too, and erasing all memory deletes it. Notes that sleep
+merged stay in it. When a note is edited or merged, its earlier text is also kept in the note's own history.
 
 ## GitHub repositories
 
@@ -164,6 +186,8 @@ What changed is read again every 6 hours. Brain only ever reads from GitHub.
   links, and the memory inspector lists them. "PR 200" or "#200" in a message brings that one.
 - **Claude Code**: the MCP tools `search_repo` and `read_repo`. The hook does not add repository text
   to prompts by itself.
+- **Exact links**: a file lists the pull requests, commits and branches that changed it, an issue what
+  closes or mentions it. They come from GitHub's own data and the commits, not from guessing.
 - **Left out**: files that hold secrets by name (env files, keys, credentials), lock files, binaries and
   files over 400 KB. Values that look like keys, tokens or passwords are removed from the rest.
 
@@ -181,11 +205,16 @@ Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook doe
   session's context, with notes from the same repository first (numbered slot clones count as their
   repository). The prompt is cleaned first (pasted code, logs and injected tags are dropped), and a
   local cross-encoder re-ranks the candidates: only notes it judges relevant (≥ 0.15) are added. On
-  40 questions about real notes and 25 off-topic prompts this found the right note every time and
-  added nothing to any off-topic prompt. Until the re-ranker has loaded, a similarity gate stands in.
-  Notes another note replaced are left out. If nothing fits, nothing is added. Recall is read-only.
+  40 questions about real notes this found the right note for 98% in English, 92% in Russian and 95%
+  in mixed wording, and added nothing to 25 off-topic prompts. Real prompts are harder: of 38 that an
+  existing note would have helped, 34% got it, and 9% of 34 that needed none got one anyway. If the
+  re-ranker is not ready or takes too long, a similarity gate stands in.
+  Notes another note replaced are left out, a note is given once per session (again after the session
+  is compacted), notes you haven't reviewed are marked, and the whole addition stays under about 1,600
+  characters. If nothing fits, nothing is added.
 - **Was it used?** When a session is learned, Brain checks whether each reply repeated the notes it
-  was given; Metrics shows the share (a rough, free precision signal for the hook).
+  was given; Metrics shows the share (a rough, free precision signal for the hook). Notes that replies
+  drew on get stronger; notes that were not used are not weakened.
 - **Learning.** When a turn ends, the hook names the session's transcript. Once the session has been
   quiet for 10 minutes (or it ends), the importer reads only its new turns.
 
@@ -238,7 +267,8 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             importer (past conversations), claude_code (subscription backend), server (FastAPI),
             bridge (recall and learning for other agents), cli (the brain command),
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
-            rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
+            redact (secrets are removed on save), linking (links for many notes in one call),
+            backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI
