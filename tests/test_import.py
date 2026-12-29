@@ -77,6 +77,14 @@ def test_project_name_uses_git_root(tmp_path):
     assert project_name(str(tmp_path / "loose")) == "loose"
 
 
+def test_project_name_of_a_path_from_another_system(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)                       # the folder the server runs in must not name the project
+    assert project_name("work/shop") == "shop"
+    assert project_name("work\\shop") == "shop"
+    assert project_name("C:/work/shop") == "shop" and project_name("C:\\work\\shop") == "shop"
+
+
 @pytest.mark.parametrize("raw,leak", [
     ("key sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnop"),
     ("token ghp_abcdefghijklmnopqrstuvwxyz0123", "ghp_abc"),

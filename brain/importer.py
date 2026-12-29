@@ -28,7 +28,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel
 
@@ -101,6 +101,8 @@ def project_name(cwd: str) -> str:
     if not cwd:
         return "unknown"
     p = Path(cwd)
+    if not p.is_absolute():               # a path from another system: its parents are not folders here
+        return PureWindowsPath(cwd).name or "unknown"          # splits on both / and \
     for d in (p, *p.parents):
         try:
             if (d / ".git").exists():
