@@ -54,6 +54,8 @@ class Note:
     importance: float = 0.5
     source_chat: str = ""
     superseded_by: str = ""
+    valid_until: str = ""                               # when a newer note replaced this fact
+    review: str = ""                                    # "pending": learned on its own, not yet looked at
     history: list[dict] = field(default_factory=list)   # evolution log: {at, what}
     origin: dict = field(default_factory=dict)          # imported notes: {app, project, conversation, key, date}
 
@@ -87,6 +89,8 @@ class Note:
             importance=float(d.get("importance") if d.get("importance") is not None else 0.5),
             source_chat=str(d.get("source_chat") or ""),
             superseded_by=str(d.get("superseded_by") or ""),
+            valid_until=str(d.get("valid_until") or ""),
+            review=str(d.get("review") or ""),
             history=list(d.get("history") or []),
             origin=dict(d.get("origin") or {}) if isinstance(d.get("origin"), dict) else {},
         )

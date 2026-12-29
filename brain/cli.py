@@ -10,6 +10,8 @@
                                        wire the Claude Code hook into ~/.claude/settings.json
   brain autostart on|off|status        start Brain hidden when you log in to Windows, so the hook
                                        always finds it
+  brain mcp [install|uninstall]        run the MCP server (stdio), or register it with Claude Code
+                                       for every project (claude mcp add --scope user)
 
 Every command but `serve` and `hook` talks to the running app at $BRAIN_URL (default
 http://127.0.0.1:4800), so the memory has one owner and nothing reads its files behind its back.
@@ -131,6 +133,24 @@ def autostart(action: str) -> str:
     return f"Brain will start hidden at login ({f})."
 
 
+# ---- MCP registration with Claude Code ----
+def mcp_register(action: str) -> str:
+    import subprocess
+    claude = shutil.which("claude")
+    if not claude:
+        raise SystemExit("brain: the claude command is not on PATH")
+    exe = shutil.which("brain")
+    if action == "install" and not exe:
+        raise SystemExit("brain: install the brain command first (uv tool install -e .)")
+    subprocess.run([claude, "mcp", "remove", "--scope", "user", "brain"], capture_output=True, text=True)
+    if action == "uninstall":
+        return "Removed the brain MCP server from Claude Code."
+    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "brain", "--", exe, "mcp"], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"brain: claude mcp add failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return "Registered: every Claude Code session now has the brain tools (recall, remember, get_note, forget)."
+
+
 # ---- commands ----
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="brain", description="Long-term memory for you and your agents.")
@@ -151,6 +171,8 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("hook", help="wire the Claude Code hook")
     p.add_argument("action", choices=["install", "uninstall", "status"])
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
+    p = sub.add_parser("mcp", help="the MCP server: recall, remember, get_note, forget")
+    p.add_argument("action", nargs="?", default="run", choices=["run", "install", "uninstall"])
     p = sub.add_parser("autostart", help="start Brain when you log in (Windows)")
     p.add_argument("action", choices=["on", "off", "status"])
     a = ap.parse_args(argv)
@@ -190,6 +212,12 @@ def main(argv: list[str] | None = None) -> None:
         print({"install": hook_install, "uninstall": hook_uninstall, "status": hook_status}[a.action](path))
     elif a.cmd == "autostart":
         print(autostart(a.action))
+    elif a.cmd == "mcp":
+        if a.action == "run":
+            from .mcp_server import main as run_mcp
+            run_mcp()
+        else:
+            print(mcp_register(a.action))
 
 
 if __name__ == "__main__":

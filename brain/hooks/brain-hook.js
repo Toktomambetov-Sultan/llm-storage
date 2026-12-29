@@ -57,7 +57,7 @@ async function main() {
   if (name === 'UserPromptSubmit') {
     const prompt = String(ev.prompt || '').trim();
     if (prompt.length < MIN_PROMPT || prompt.startsWith('/')) return;
-    const r = await post('/api/agent/recall', { query: prompt, cwd: ev.cwd || '', k: 5, hook: true }, RECALL_MS);
+    const r = await post('/api/agent/recall', { query: prompt, cwd: ev.cwd || '', k: 5, hook: true, transcript: ev.transcript_path || '' }, RECALL_MS);
     if (r && r.context) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: r.context } }));
     }

@@ -112,3 +112,48 @@ def test_unknown_question_accepts_common_phrasings():
     cat = next(q for q in QUESTIONS if q["cat"] == "unknown")
     for a in ["You haven't mentioned a cat, only Pixel.", "You have not mentioned any cat.", "You never told me about a cat."]:
         assert score(a, cat["expect"]), a
+
+
+LME_ITEM = {
+    "question_id": "t1", "question_type": "knowledge-update", "question": "Which city do I live in now?",
+    "answer": "Porto", "question_date": "2023/05/30 (Tue) 10:00",
+    "haystack_dates": ["2023/05/20 (Sat) 09:00", "2023/05/01 (Mon) 09:00"],
+    "haystack_sessions": [
+        [{"role": "user", "content": "I just moved from Lisbon to Porto for my new job."},
+         {"role": "assistant", "content": "Congratulations on the move to Porto!"}],
+        [{"role": "user", "content": "I live in Lisbon and love the trams."},
+         {"role": "assistant", "content": "Lisbon's trams are lovely."}],
+    ],
+}
+
+
+def test_longmemeval_and_own_history_suites_run_isolated(client, monkeypatch):
+    c, tmp = client
+    from brain import benchmarks
+    monkeypatch.setattr(benchmarks, "lme_sample", lambda *a, **k: [LME_ITEM])
+    run = c.post("/api/evals", json={"suite": "longmemeval"}).json()
+    d = wait_done(c, run["id"])
+    assert d["status"] == "done", d.get("error")
+    assert d["suite"] == "longmemeval" and d["grader"] == "keywords" and len(d["questions"]) == 1
+    q = d["questions"][0]
+    assert q["gold"] == "Porto" and q["cat"] == "knowledge-update" and "memory" in q and "baseline" in q
+    assert d["summary"]["notes"] >= 1, "a memory was built from the sessions"
+    assert not list((tmp / "evals").glob("ev-*/")), "the work folders are removed"
+    assert benchmarks.lme_sessions(LME_ITEM)[0][0].startswith("2023-05-01"), "sessions in date order"
+
+    # own history: needs questions first
+    assert c.post("/api/evals", json={"suite": "own"}).status_code == 400
+    monkeypatch.setattr(benchmarks, "own_questions", lambda: [{"q": "What does the shop run on?", "a": "Django", "note": "n-x"}])
+    run = c.post("/api/evals", json={"suite": "own"}).json()
+    d = wait_done(c, run["id"])
+    assert d["status"] == "done", d.get("error")
+    assert d["background"] and list(d["summary"]["by_condition"]) == ["memory"]
+
+
+@pytest.mark.parametrize("kind", ["abstain", "temporal-reasoning", ""])
+def test_judge_skips_without_a_model(kind):
+    import asyncio
+
+    from brain.benchmarks import judge
+    from brain.llm import DemoLLM
+    assert asyncio.run(judge(DemoLLM(0), "m", "q", "gold", "answer", kind)) == (None, "")

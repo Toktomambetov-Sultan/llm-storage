@@ -75,6 +75,13 @@ Environment variables:
   through links), what stayed in short-term memory, the context saved, and the notes written.
 - **Memory**: browse, search, filter and sort notes; open, edit or delete one (its backlinks
   are cleaned up); add a memory by hand; test recall; run sleep; reindex from files; erase.
+  Notes Brain learned on its own (from Claude Code sessions, or saved by an agent over MCP) are
+  used for recall at once and wait in a **To review** list, where you keep, edit or delete them.
+- **Sleep**: *light* sleep merges near-duplicates and links close notes, with no model. *Deep*
+  sleep also asks the memory model to turn clusters of related events into lasting facts (linked
+  to the events), and to retire facts a newer note contradicts (the old note is kept, marked as
+  true until the newer one's date). Brain sleeps on its own once a day after 30 idle minutes
+  (Settings → Memory).
 - **Knowledge graph**: force-directed graph of notes and links. The notes recalled last are
   highlighted.
 - **Metrics**: memory on vs off, context vs whole chat, latency, cost, and per-turn details,
@@ -82,10 +89,20 @@ Environment variables:
 - **Benchmark** (on the Metrics page): a scripted user states 16 things over 4 sessions, then
   13 questions (single-hop, multi-hop, an updated fact, a preference, and one never told) are
   asked *with memory* (each question in a new chat, so only recall can answer) and *with the
-  whole conversation* sent instead. Answers are scored by keyword rules, and the run also
-  reports whether the needed note was recalled, so retrieval and answering can be told apart.
-  It uses a separate, temporary memory. In demo mode it is instant and checks the pipeline; in
-  live mode it makes about 60 answer calls and 70 memory calls (memory calls use the cheap memory model).
+  whole conversation* sent instead. With a model, the memory model grades each answer against the
+  right one (the keyword rules remain as a second score, and the only one in demo mode); the run
+  also reports whether the needed note was recalled, so retrieval and answering can be told apart.
+  It uses a separate, temporary memory. In demo mode it is instant and checks the pipeline.
+  Two more suites:
+  - **LongMemEval sample**: 30 questions from [LongMemEval](https://github.com/xiaowu0162/LongMemEval)
+    (the oracle version, 5 per question type, drawn once and kept). For each, Brain builds a fresh
+    memory from the chats that hold the answer, through the importer, and answers in a new chat;
+    the baseline gets those chats in context.
+  - **Your history**: questions about your own notes (`python -m brain.retrieval_eval generate`
+    writes them with the memory model), asked among a copy of your memory.
+
+  `python -m brain.retrieval_eval run` compares embedding models, re-ranking and hook thresholds on
+  those questions without any model calls; its results set the defaults below.
 
 - **Import**: turns past conversations with Claude into memories (see below).
 
@@ -131,8 +148,13 @@ Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook doe
 
 - **Recall.** With each prompt, Brain adds the few notes that are close to it in meaning to the
   session's context, with notes from the same repository first (numbered slot clones count as their
-  repository). Keyword-only matches are left out, and so are notes another note replaced. If nothing
-  fits, nothing is added. Recall is read-only and takes about 0.3 s.
+  repository). The prompt is cleaned first (pasted code, logs and injected tags are dropped), and a
+  local cross-encoder re-ranks the candidates: only notes it judges relevant (≥ 0.15) are added. On
+  40 questions about real notes and 25 off-topic prompts this found the right note every time and
+  added nothing to any off-topic prompt. Until the re-ranker has loaded, a similarity gate stands in.
+  Notes another note replaced are left out. If nothing fits, nothing is added. Recall is read-only.
+- **Was it used?** When a session is learned, Brain checks whether each reply repeated the notes it
+  was given; Metrics shows the share (a rough, free precision signal for the hook).
 - **Learning.** When a turn ends, the hook names the session's transcript. Once the session has been
   quiet for 10 minutes (or it ends), the importer reads only its new turns.
 
@@ -162,6 +184,20 @@ All of these go through the HTTP API (`BRAIN_URL`, default http://127.0.0.1:4800
 `GET /api/agent`, `POST /api/agent/recall {query, cwd, k, hook}`,
 `POST /api/agent/learn {transcript, final}` and `POST /api/agent/learn/run`.
 
+### As tools (MCP)
+
+`brain mcp install` registers Brain as an MCP server for Claude Code (user scope), so a session can
+call it on purpose instead of only getting what the hook adds: `recall`, `remember` (saved for the
+project the session works in, and listed for review), `get_note` and `forget`.
+`brain mcp uninstall` removes it; `brain mcp` runs the server on stdio.
+
+### Troubleshooting cases
+
+If the Agents platform's troubleshooting memory is on this computer (`~/.pipeline`, or
+`BRAIN_TROUBLE_ROOT`), Brain reads its **approved** cases every 10 minutes: each becomes a procedural
+note (the problem, its cause and the fix), tagged with its repository. It never writes there. A changed
+case updates its note; a retired one removes it. `POST /api/agent/trouble/sync` reads them now.
+
 ## Layout
 
 ```
@@ -169,7 +205,9 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             memory (A-MEM write path, recall, sleep), agent (turns), evals (benchmark),
             importer (past conversations), claude_code (subscription backend), server (FastAPI),
             bridge (recall and learning for other agents), cli (the brain command),
-            hooks/brain-hook.js (the Claude Code hook)
+            hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
+            rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
+            cases), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI
 e2e/        Playwright: edge.js (app edge cases), import.js (Import page), how-shots.js

@@ -54,6 +54,8 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self._vgen = 0                    # bumped whenever a vector is written or removed
+        self._vcache = None               # ((model, dim, gen), ids, matrix)
         with self.lock:
             self.db.executescript(SCHEMA)
 
@@ -63,6 +65,8 @@ class Store:
 
     def x(self, sql: str, args=()) -> None:
         with self.lock:
+            if "vectors" in sql.lower():
+                self._vgen += 1
             self.db.execute(sql, args)
 
     # ---------------- notes index ----------------
@@ -82,6 +86,7 @@ class Store:
                     (n.id, n.title, n.content, n.context, " ".join(n.keywords), " ".join(n.tags)),
                 )
                 if vec is not None:
+                    self._vgen += 1
                     self.db.execute(
                         "INSERT OR REPLACE INTO vectors VALUES(?,?,?,?)",
                         (n.id, model, int(vec.shape[0]), vec.astype(np.float32).tobytes()),
@@ -96,12 +101,14 @@ class Store:
 
     def delete_note(self, note_id: str) -> None:
         with self.lock:
+            self._vgen += 1
             for t, c in (("notes", "id"), ("notes_fts", "id"), ("vectors", "id"), ("links", "src")):
                 self.db.execute(f"DELETE FROM {t} WHERE {c}=?", (note_id,))
             self.db.execute("DELETE FROM links WHERE dst=?", (note_id,))
 
     def clear_notes(self) -> None:
         with self.lock:
+            self._vgen += 1
             for t in ("notes", "notes_fts", "vectors", "links"):
                 self.db.execute(f"DELETE FROM {t}")
 
@@ -116,6 +123,17 @@ class Store:
         return self.q("SELECT count(*) c FROM notes")[0]["c"]
 
     def vectors(self, model: str, dim: int | None = None) -> tuple[list[str], np.ndarray]:
+        """Every vector of a model, as (ids, matrix). Kept in memory until a vector changes, so a
+        search costs one matrix product, not a read of the whole table."""
+        key = (model, dim, self._vgen)
+        c = self._vcache
+        if c and c[0] == key:
+            return c[1], c[2]
+        ids, mat = self._read_vectors(model, dim)
+        self._vcache = (key, ids, mat)
+        return ids, mat
+
+    def _read_vectors(self, model: str, dim: int | None) -> tuple[list[str], np.ndarray]:
         if dim is None:
             rows = self.q("SELECT id, dim, vec FROM vectors WHERE model=?", (model,))
         else:

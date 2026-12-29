@@ -117,18 +117,32 @@ const GraphPage = {
     if (!this.nodes.length || this.alpha < 0.005) return;
     const N = this.nodes, E = this.edges;
     const a = this.alpha;
-    // repulsion (n^2 is fine for a few hundred notes)
-    for (let i = 0; i < N.length; i++) {
-      for (let j = i + 1; j < N.length; j++) {
-        const p = N[i], q = N[j];
-        let dx = q.x - p.x, dy = q.y - p.y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 > 250000) continue;
-        if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = dx * dx + dy * dy; }
-        const f = (1400 / Math.max(d2, 144)) * a;      // capped: two notes that start close together must not be flung away
-        const d = Math.sqrt(d2);
-        dx /= d; dy /= d;
-        p.vx -= dx * f; p.vy -= dy * f; q.vx += dx * f; q.vy += dy * f;
+    // repulsion, only between notes closer than REACH. Notes go into a grid of REACH-sized cells, so
+    // each is compared with the notes of its own cell and the neighbouring ones instead of all others.
+    const REACH = 500, R2 = REACH * REACH;
+    const push = (p, q) => {
+      let dx = q.x - p.x, dy = q.y - p.y;
+      let d2 = dx * dx + dy * dy;
+      if (d2 > R2) return;
+      if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = dx * dx + dy * dy; }
+      const f = (1400 / Math.max(d2, 144)) * a;      // capped: two notes that start close together must not be flung away
+      const d = Math.sqrt(d2);
+      dx /= d; dy /= d;
+      p.vx -= dx * f; p.vy -= dy * f; q.vx += dx * f; q.vy += dy * f;
+    };
+    const grid = new Map();
+    for (const n of N) {
+      const k = Math.floor(n.x / REACH) + ',' + Math.floor(n.y / REACH);
+      let c = grid.get(k);
+      if (!c) grid.set(k, c = []);
+      c.push(n);
+    }
+    for (const [k, c] of grid) {
+      for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) push(c[i], c[j]);
+      const [cx, cy] = k.split(',').map(Number);
+      for (const [ox, oy] of [[1, 0], [-1, 1], [0, 1], [1, 1]]) {      // each neighbouring pair of cells once
+        const o = grid.get((cx + ox) + ',' + (cy + oy));
+        if (o) for (const p of c) for (const q of o) push(p, q);
       }
     }
     for (const e of E) {

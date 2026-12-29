@@ -32,6 +32,12 @@ from .notes import Note
 from .store import Store
 
 
+MIN_RECALL_SCORE = 0.12
+RERANK_POOL = 18          # candidates the cross-encoder re-scores
+RERANK_WEIGHT = 0.7
+RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
+
+
 def _parse(ts: str) -> float:
     try:
         return datetime.fromisoformat(ts).timestamp()
@@ -56,6 +62,7 @@ class Recalled:
     via: str = "cue"            # cue | link
     path: list[str] = field(default_factory=list)
     strength: float = 1.0
+    relevance: float | None = None    # the re-ranker's 0..1 judgement of how well it answers the query
 
     def to_dict(self) -> dict:
         return {
@@ -64,6 +71,7 @@ class Recalled:
             "created": self.note.created, "score": round(self.score, 4), "vector": round(self.vector, 4),
             "keyword": round(self.keyword, 4), "via": self.via, "path": self.path,
             "strength": round(self.strength, 3),
+            "relevance": None if self.relevance is None else round(self.relevance, 3),
         }
 
 
@@ -78,6 +86,8 @@ def _locked(fn):
 
 
 class MemorySystem:
+    reranker = None                   # set by the app: a rerank.Reranker, or None
+
     def __init__(self, store: Store, embedder: Embedder, notes_dir: Path):
         self.store = store
         self.embedder = embedder
@@ -136,11 +146,15 @@ class MemorySystem:
         return f"{n.title}. {n.content} {n.context} {' '.join(n.keywords)} {' '.join(n.tags)}"
 
     @_locked
-    def save(self, n: Note, vec: np.ndarray | None = None) -> None:
+    def save(self, n: Note, vec: np.ndarray | None = None, reembed: bool = True) -> None:
+        """reembed=False: only fields the vector doesn't read changed (review state); keep the vector."""
         n.updated = N.now_iso()
         N.write_note(self.notes_dir, n)
         if vec is not None and vec.shape[0] != self.embedder.dim:
             vec = None                    # made by the stand-in embedder before the model was ready
+        if vec is None and not reembed:
+            self.store.upsert_note(n, None, "")
+            return
         if vec is None:
             vec = self.embedder.embed_one(self._embed_text(n))
         self.store.upsert_note(n, vec, self.embedder.name_for(vec))
@@ -194,14 +208,15 @@ class MemorySystem:
         return out
 
     def link_threshold(self) -> float:
-        return 0.45 if self.embedder.name.startswith("all-MiniLM") else 0.3
+        return self.embedder.link_threshold
 
     # ---------------- recall ----------------
-    def recall(self, query: str, k: int, hops: int, half_life_days: float, reinforce: bool = True) -> list[Recalled]:
+    def recall(self, query: str, k: int, hops: int, half_life_days: float, reinforce: bool = True,
+               rerank: bool = True) -> list[Recalled]:
         if k <= 0 or not query.strip() or self.store.note_count() == 0:
             return []
         now = time.time()
-        qv = self.embedder.embed_one(query)
+        qv = self.embedder.embed_query(query)
         vec_hits = self.vector_search(qv, 25)
         kw_hits = self.store.fts(query, 25)
         vmap = dict(vec_hits)
@@ -255,11 +270,27 @@ class MemorySystem:
             results.append(Recalled(n, score, vmap.get(nid, 0.0), kmap.get(nid, 0.0) / (kmax or 1),
                                     via[nid][0], via[nid][1], st))
         results.sort(key=lambda r: -r.score)
-        results = [r for r in results if r.score >= 0.12][:k]
+        if rerank and self.reranker is not None and self.reranker.ready and results:
+            results = self._rerank(query, results, k)
+        results = [r for r in results if r.score >= MIN_RECALL_SCORE][:k]
 
         if reinforce and results:
             self._reinforce(results)
         return results
+
+    def _rerank(self, query: str, results: list[Recalled], k: int) -> list[Recalled]:
+        """Re-score the best candidates with the cross-encoder, blended with how they were found."""
+        # the cross-encoder reads every pair in full, so its cost grows with the pool and the note length:
+        # a fixed pool and the start of each note (where its point is) keep a hook call near 0.2 s
+        pool = results[: max(k, RERANK_POOL)]
+        rel = self.reranker.scores(query, [f"{r.note.title}. {r.note.content}"[:RERANK_CHARS] for r in pool])
+        if not rel:
+            return results
+        top = max(r.score for r in pool) or 1.0
+        for r, x in zip(pool, rel):
+            r.relevance = x
+            r.score = RERANK_WEIGHT * x + (1 - RERANK_WEIGHT) * (r.score / top)
+        return sorted(pool, key=lambda r: -r.score)
 
     @_locked
     def _reinforce(self, results: list[Recalled]) -> None:
@@ -307,7 +338,8 @@ class MemorySystem:
                     break
         return cands
 
-    async def _add_draft(self, llm, d: NoteDraft, chat_id: str, model: str, link_k: int, evolution: bool):
+    async def _add_draft(self, llm, d: NoteDraft, chat_id: str, model: str, link_k: int, evolution: bool,
+                         origin: dict | None = None):
         usage = Usage()
         vec = self.embedder.embed_one(self._embed_text(d))
         cands = self.candidates(vec, link_k)
@@ -318,7 +350,7 @@ class MemorySystem:
             else:
                 decision, u = await llm.decide_links(d, cands, model)
             usage.add(u)
-        return self.apply_draft(d, vec, cands, decision, chat_id, evolution), usage
+        return self.apply_draft(d, vec, cands, decision, chat_id, evolution, origin=origin), usage
 
     @_locked
     def apply_draft(self, d: NoteDraft, vec: np.ndarray, cands: list[tuple[Note, float]],
@@ -348,10 +380,12 @@ class MemorySystem:
             events.append({"type": "merged", "id": t.id, "title": t.title, "content": d.content})
             return events
 
+        origin = dict(origin or {})
+        review = origin.pop("review", "")
         n = Note(id=N.new_id(), content=d.content.strip(), title=d.title.strip()[:120].rstrip(" ,;:-") or d.content[:60],
                  kind=d.kind, keywords=[k for k in d.keywords if k][:10], tags=[t for t in d.tags if t][:6],
                  context=d.context.strip(), importance=float(min(max(d.importance, 0.0), 1.0)),
-                 source_chat=chat_id, origin=dict(origin or {}))
+                 source_chat=chat_id, origin=origin, review=review)
         if created:                       # an imported note keeps the date it was said
             n.created = n.last_accessed = created
         links = []
@@ -375,6 +409,7 @@ class MemorySystem:
                     self.save(other)
         if superseded:
             superseded.superseded_by = n.id
+            superseded.valid_until = n.created        # the newer fact was said then (imports: their date)
             superseded.history.append({"at": N.now_iso(), "what": f"superseded by {n.id}"})
             superseded.add_link(n.id, "replaced by a newer fact")
             self.save(superseded)
@@ -401,8 +436,10 @@ class MemorySystem:
                                    "after": {"context": o.context, "tags": o.tags}, "because": n.id})
         return events
 
-    async def add_manual(self, llm, text: str, model: str, link_k: int, evolution: bool, kind: str | None = None):
-        """A note typed in by hand: same construction, linking and evolution as any other."""
+    async def add_manual(self, llm, text: str, model: str, link_k: int, evolution: bool, kind: str | None = None,
+                         origin: dict | None = None):
+        """A note typed in by hand (or saved by an agent: origin says which): same construction,
+        linking and evolution as any other."""
         drafts, usage = await llm.extract_notes(text, "", [], model)
         if not drafts:
             from .llm import demo_keywords, demo_tags
@@ -413,7 +450,7 @@ class MemorySystem:
         for d in drafts:
             if kind in N.KINDS:
                 d.kind = kind
-            ev, u = await self._add_draft(llm, d, "manual", model, link_k, evolution)
+            ev, u = await self._add_draft(llm, d, "manual", model, link_k, evolution, origin)
             usage.add(u)
             events.extend(ev)
         return events, usage
@@ -426,7 +463,7 @@ class MemorySystem:
         merged, linked, faded = [], [], []
         ids, mat = self.store.vectors(self.embedder.name, self.embedder.dim)
         idx = {nid: i for i, nid in enumerate(ids)}
-        dup_t = 0.95 if self.embedder.name.startswith("all-MiniLM") else 0.9
+        dup_t = self.embedder.dup_threshold
         link_t = self.link_threshold() + 0.15
         gone: set[str] = set()
         order = [n.id for n in notes if n.id in idx]
@@ -473,12 +510,27 @@ class MemorySystem:
         d = n.to_dict()
         d["effective_strength"] = round(effective_strength(n, half_life_days), 3)
         d["path"] = str(N.note_path(self.notes_dir, n.id))
+        d["replaced_on"] = self.replaced_on(n)
         return d
+
+    def replaced_on(self, n: Note) -> str:
+        """When a superseded note stopped being true: its valid_until, or (older notes) the date
+        of the note that replaced it."""
+        if not n.superseded_by:
+            return ""
+        if n.valid_until:
+            return n.valid_until
+        newer = self.store.get_note(n.superseded_by)
+        return newer.created if newer else ""
 
     @staticmethod
     def source_of(n: Note) -> str:
         """Where a note came from, for filtering: a Claude Code project, claude.ai, or chats here."""
         o = n.origin or {}
+        if o.get("app") == "sleep":
+            return "Drawn during sleep"
+        if o.get("app") == "troubleshooting":
+            return f"Troubleshooting · {o.get('project') or 'this PC'}"
         if o.get("app") == "claude-code":
             return o.get("project") or "Claude Code"
         if o.get("app") == "claude.ai":

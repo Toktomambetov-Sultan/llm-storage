@@ -231,3 +231,151 @@ def test_autostart_writes_and_removes_a_login_script(tmp_path, monkeypatch):
     assert autostart("status").startswith("Starts at login")
     autostart("off")
     assert not (tmp_path / "brain-memory.vbs").exists()
+
+
+# ---- the MCP server, over stdio, against a real server ----
+def test_mcp_server_recall_remember_get_forget(live, tmp_path):
+    import asyncio
+    import sys
+
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    learn_all(live)
+    env = {**os.environ, "BRAIN_URL": live.url, "BRAIN_MCP_CWD": "C:/work/shop"}
+    params = StdioServerParameters(command=sys.executable, args=["-m", "brain.mcp_server"], env=env)
+
+    def text(res):
+        return "".join(getattr(c, "text", "") for c in res.content)
+
+    async def go():
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                names = {t.name for t in (await s.list_tools()).tools}
+                assert names == {"recall", "remember", "get_note", "forget"}
+                got = text(await s.call_tool("recall", {"query": "How does the shop deploy? Django Helm"}))
+                assert "shop" in got and "[n-" in got, got
+                saved = text(await s.call_tool("remember", {"fact": "The shop's staging database moved to db-2 on 2026-12-20."}))
+                assert "created" in saved, saved
+                created = next(l for l in saved.splitlines() if l.startswith("created:"))
+                nid = created.split("[")[-1].rstrip("]")
+                note = text(await s.call_tool("get_note", {"note_id": nid}))
+                assert "db-2" in note
+                origin = live.get(f"/api/memory/notes/{nid}").json()["origin"]
+                assert origin["project"] == "shop" and origin["via"] == "mcp"       # it records where it came from
+                assert "Forgot" in text(await s.call_tool("forget", {"note_id": nid, "reason": "test"}))
+                assert text(await s.call_tool("get_note", {"note_id": nid})).startswith("brain:")   # gone
+    asyncio.run(go())
+
+
+def _case(path, cid, status, title, fix):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nid: {cid}\ntitle: {title}\nstatus: {status}\nplatform: windows\n"
+                    f"where: tests\ncreated: 2026-11-02\n---\n\n## Checks\n- ran it\n\n"
+                    f"## Cause\nThe database container was not running.\n\n## Fix\n{fix}\n", encoding="utf-8")
+
+
+def test_troubleshooting_cases_become_notes_and_follow_their_status(client, tmp_path, monkeypatch):
+    troot = tmp_path / "pipeline"
+    monkeypatch.setenv("BRAIN_TROUBLE_ROOT", str(troot))
+    repo = troot / "repos" / "acme__shop-api.troubleshooting"
+    _case(repo / "T-001.md", "T-001", "approved", "Every PG test times out", "Start Docker Desktop, then rerun.")
+    _case(repo / "T-002.md", "T-002", "draft", "Not yet approved", "Nothing.")
+    _case(troot / "troubleshooting" / "M-001.md", "M-001", "approved", "Screenshots fail: no Edge", "Use Chromium.")
+
+    r = client.post("/api/agent/trouble/sync").json()
+    assert (r["cases"], r["added"]) == (2, 2), r
+    mem = client.server.S.memory
+    mine = [n for n in mem.store.all_notes() if "troubleshooting" in n.tags]
+    assert len(mine) == 2
+    pg = next(n for n in mine if "PG" in n.title)
+    assert pg.kind == "procedural" and "shop-api" in pg.tags
+    assert "Start Docker Desktop" in pg.content and "Cause:" in pg.content
+    assert mem.source_of(pg) == "Troubleshooting · shop-api"
+    pg = {"id": pg.id}
+
+    # unchanged: nothing to do; changed: the same note is updated
+    assert client.post("/api/agent/trouble/sync").json()["added"] == 0
+    _case(repo / "T-001.md", "T-001", "approved", "Every PG test times out", "Start Docker Desktop and wait for it.")
+    r = client.post("/api/agent/trouble/sync").json()
+    assert (r["added"], r["updated"]) == (0, 1), r
+    assert "wait for it" in client.server.S.memory.store.get_note(pg["id"]).content
+
+    # retired: the note goes
+    _case(repo / "T-001.md", "T-001", "retired", "Every PG test times out", "x")
+    r = client.post("/api/agent/trouble/sync").json()
+    assert r["removed"] == 1 and client.server.S.memory.store.get_note(pg["id"]) is None
+
+
+def test_notes_learned_on_their_own_wait_for_review_but_are_recalled(client):
+    assert client.get("/api/memory/review").json()["count"] == 0
+    client.put("/api/settings", json={"settings": {"agent_idle_min": 0}})
+    client.post("/api/agent/learn", json={"transcript": str(client.root / "C--work-shop" / "s1.jsonl"), "final": True})
+    assert client.post("/api/agent/learn/run").json()["started"] is True
+    wait_done(client)
+    q = client.get("/api/memory/review").json()
+    assert q["count"] >= 1 and q["since"], q
+    first = q["notes"][0]
+    assert first["review"] == "pending" and first["source"] == "shop"
+
+    r = client.post("/api/agent/recall", json={"query": "How does the shop deploy? Helm", "cwd": "C:/work/shop",
+                                               "min_score": 0}).json()
+    assert any(n["id"] == first["id"] for n in r["notes"]), r        # used before it is reviewed
+
+    r = client.post("/api/memory/review/approve", json={"ids": [first["id"]]}).json()
+    assert r["approved"] == 1 and r["left"] == q["count"] - 1
+    assert client.get(f"/api/memory/notes/{first['id']}").json()["review"] == ""
+    client.post("/api/memory/review/approve", json={})
+    assert client.get("/api/memory/review").json()["count"] == 0
+
+
+def test_notes_the_user_imports_need_no_review(client):
+    learn_all(client)
+    assert client.server.S.store.note_count() and client.get("/api/memory/review").json()["count"] == 0
+
+
+class FakeReranker:
+    ready = True
+    status = "ready"
+
+    def scores(self, query, texts):            # relevant: the note names Helm and the prompt asks about it
+        return [0.9 if "helm" in query.lower() and "helm" in t.lower() else 0.02 for t in texts]
+
+
+def test_hook_keeps_only_notes_the_reranker_finds_relevant(client):
+    learn_all(client)
+    client.server.S.memory.reranker = FakeReranker()
+    try:
+        r = client.post("/api/agent/recall", json={"query": "which tool deploys the shop to staging: helm?",
+                                                   "cwd": "C:/work/shop", "hook": True}).json()
+        assert r["notes"] and all("helm" in (n["content"] + n["title"]).lower() for n in r["notes"]), r
+        r = client.post("/api/agent/recall", json={"query": "write me a limerick about penguins and snow",
+                                                   "cwd": "C:/work/shop", "hook": True}).json()
+        assert r["notes"] == [], r
+    finally:
+        client.server.S.memory.reranker = None
+
+
+def test_hook_usage_counts_notes_the_reply_drew_on(client):
+    from datetime import datetime, timezone
+
+    from test_import import write_session
+    learn_all(client)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path = write_session(client.root, "C--work-shop", "s9", [
+        entry("user", "How does the shop deploy, which cluster?", uid="q1", ts=now, sid="s9"),
+        entry("assistant", "It deploys with Helm to the staging cluster; the shop API itself runs Django on Postgres.",
+              uid="r1", ts=now, sid="s9"),
+    ])
+    r = client.post("/api/agent/recall", json={"query": "How does the shop deploy, which cluster? Helm",
+                                               "cwd": "C:/work/shop", "hook": True, "transcript": str(path)}).json()
+    assert r["notes"], r
+    assert client.get("/api/agent").json()["usage"]["waiting"] == 1
+    client.put("/api/settings", json={"settings": {"agent_idle_min": 0}})
+    client.post("/api/agent/learn", json={"transcript": str(path), "final": True})
+    client.post("/api/agent/learn/run")
+    wait_done(client)
+    u = client.get("/api/agent").json()["usage"]
+    assert u["waiting"] == 0 and u["sessions"] == 1 and u["injected"] == len(r["notes"]), u
+    assert u["used"] >= 1 and 0 < u["precision"] <= 1, u

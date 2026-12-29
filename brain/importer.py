@@ -617,7 +617,9 @@ class Importer:
             return True
         return False
 
-    def start(self, keys: list[str] | None) -> dict:
+    def start(self, keys: list[str] | None, review: bool = False) -> dict:
+        """review: the notes were learned on their own (from Claude Code sessions in the background),
+        so they are marked for the user to look at; they are used for recall right away."""
         if self.running():
             raise RuntimeError("busy")
         plan = self.plan(keys)
@@ -630,6 +632,7 @@ class Importer:
             "conversations": {"done": 0, "total": len(plan)}, "parts": {"done": 0, "total": est["parts"], "failed": 0},
             "notes": {"created": 0, "merged": 0, "superseded": 0, "skipped": 0, "links": 0},
             "tokens": {"input": 0, "output": 0}, "current": [], "log": [], "error": None,
+            "review": review,
         }
         if plan:
             self.task = asyncio.create_task(self._run(plan, llm, s))
@@ -764,6 +767,8 @@ class Importer:
             decisions, siblings = await self._batch_links(llm, model, drafts, cands)
         origin = {"app": conv.app, "project": conv.project, "conversation": conv.title, "key": conv.key,
                   "date": iso(part.ts)}
+        if self.job.get("review"):
+            origin["review"] = "pending"
         made: dict[int, str] = {}
         logged: dict[int, dict] = {}
         for i, (d, v, c) in enumerate(zip(drafts, vecs, cands)):

@@ -26,15 +26,27 @@ const MetricsPage = {
 
   async refresh() {
     try {
-      [this.data, this.ev] = await Promise.all([App.api('GET', '/api/metrics'), App.api('GET', '/api/evals')]);
+      [this.data, this.ev, this.agent] = await Promise.all([App.api('GET', '/api/metrics'), App.api('GET', '/api/evals'),
+        App.api('GET', '/api/agent', undefined, { quiet: true }).catch(() => null)]);
     } catch (e) { const mx = $('#mx'); if (mx) mx.innerHTML = `<div class="msg-err">${icon('alert')}<span class="grow">${esc(e.message)}</span></div>`; return; }
     if (!this.el || !$('#mx')) return;                       // left the page while it loaded
-    if (!this.evSel || !this.ev.runs.find(r => r.id === this.evSel)) this.evSel = this.ev.runs[0]?.id || null;
+    const ofSuite = this.suite ? this.ev.runs.filter(r => (r.suite || 'builtin') === this.suite) : this.ev.runs;
+    if (!this.evSel || !ofSuite.find(r => r.id === this.evSel)) this.evSel = ofSuite[0]?.id || null;
     this.evRun = null;
     if (this.evSel) { try { this.evRun = await App.api('GET', `/api/evals/${this.evSel}`); } catch {} }
+    if (this.evRun && !this.suite) this.suite = this.evRun.suite || 'builtin';
     if (!this.el || !$('#mx')) return;
     this.render();
     if (this.ev.running) this.pollEval();
+  },
+
+  // the hook: how many notes it gave Claude Code sessions, and how many the replies drew on
+  usageTile(tile) {
+    const u = this.agent?.usage;
+    if (!u || !(u.injected || u.waiting)) return '';
+    const pct = u.precision == null ? '–' : `${Math.round(u.precision * 100)}% used`;
+    return tile('Notes given to Claude Code', u.injected ? pct : 'checking…',
+      u.injected ? `${App.num(u.used)} of ${App.num(u.injected)} notes showed up in the reply · ${App.num(u.sessions)} session${u.sessions === 1 ? '' : 's'} checked` : `${u.waiting} session${u.waiting === 1 ? '' : 's'} to check once learned`);
   },
 
   render() {
@@ -55,6 +67,7 @@ const MetricsPage = {
         ${tile('Memories', App.num(d.notes), `${App.num(d.links)} links · ${App.num(a.notes_written)} written`)}
         ${tile('Avg reply time', App.ms(a.avg_latency_ms), `first token ${App.ms(a.avg_first_token_ms)}`)}
         ${tile('Total cost', App.money(a.cost), `${App.num(a.memory_tokens)} memory-operation tokens`)}
+        ${this.usageTile(tile)}
       </div>
       <div class="card" id="bench"></div>
       <div class="card">
@@ -83,15 +96,24 @@ const MetricsPage = {
     if (!host) return;
     const ev = this.ev || { runs: [], estimate: {}, running: false };
     const run = this.evRun;
-    const est = ev.estimate || {};
+    const suite = this.suite || 'builtin';
+    const est = (ev.estimates || {})[suite] || ev.estimate || {};
+    const SUITE_NAME = { builtin: 'Scripted user', longmemeval: 'LongMemEval sample', own: 'Your history' };
+    const runs = ev.runs.filter(r => (r.suite || 'builtin') === suite);
+    const about = {
+      builtin: `A scripted user tells Brain ${est.messages || 16} things over 4 sessions. Then ${est.questions || 13} questions about them are asked twice: <b>with memory</b> (each question in a new chat, so the answer must come from long-term memory) and <b>without</b> (the whole conversation is sent with every question).`,
+      longmemeval: `${est.questions || 30} questions from <a href="https://github.com/xiaowu0162/LongMemEval" target="_blank" rel="noopener">LongMemEval</a>, a public benchmark of chat-assistant memory, spread over its six question types. For each, Brain builds a fresh memory from the chats that hold the answer, then answers in a new chat; the baseline gets those whole chats in its context.`,
+      own: `${est.questions || 0} questions about your own notes, written by the memory model from a spread of them, asked among a copy of your memories. There is no baseline: no context holds your whole history.`,
+    }[suite];
     const live = ev.mode === 'live', real = ev.mode && ev.mode !== 'demo';
     const running = run && run.status === 'running';
     const head = `<div class="bench-head">
         <div class="grow"><h3>Benchmark: does memory help?</h3>
-          <p>A scripted user tells Brain ${est.messages || 16} things over ${4} sessions. Then ${est.questions || 13} questions about them are asked twice: <b>with memory</b> (each question in a new chat, so the answer must come from long-term memory) and <b>without</b> (the whole conversation is sent with every question). Answers are scored by keyword rules. It runs in a separate memory: your notes and chats are not touched.</p></div>
+          <p>${about} ${real ? 'The memory model grades each answer against the right one.' : 'Answers are scored by keyword rules.'} It runs in a separate memory: your notes and chats are not touched.</p></div>
         <div class="row">
-          ${ev.runs.length > 1 ? `<select id="bench-sel" aria-label="Benchmark run">${ev.runs.map(r => `<option value="${r.id}"${r.id === this.evSel ? ' selected' : ''}>${esc(App.when(r.created))} · ${r.mode !== 'demo' ? esc((r.answer_model || '').replace('claude-', '')) + (r.mode === 'subscription' ? ' (subscription)' : '') : 'demo'}${r.background ? ` · among ${r.background_notes || 'your'} memories` : ''}${r.status !== 'done' ? ' · ' + r.status : ''}</option>`).join('')}</select>` : ''}
-          ${!running && ev.notes ? `<label class="bench-bg" title="Copies your memories into the benchmark's own memory first, so recall has to find the scripted facts among them. Your real memory is not changed."><input type="checkbox" id="bench-bgcb"${this.bg ? ' checked' : ''}> Among my ${App.num(ev.notes)} memories</label>` : ''}
+          ${runs.length > 1 ? `<select id="bench-sel" aria-label="Benchmark run">${runs.map(r => `<option value="${r.id}"${r.id === this.evSel ? ' selected' : ''}>${esc(App.when(r.created))} · ${SUITE_NAME[r.suite || 'builtin']} · ${r.mode !== 'demo' ? esc((r.answer_model || '').replace('claude-', '')) + (r.mode === 'subscription' ? ' (subscription)' : '') : 'demo'}${r.background ? ` · among ${r.background_notes || 'your'} memories` : ''}${r.status !== 'done' ? ' · ' + r.status : ''}</option>`).join('')}</select>` : ''}
+          ${!running ? `<select id="bench-suite" aria-label="Benchmark">${Object.entries(SUITE_NAME).filter(([k]) => k !== 'own' || ev.own_questions).map(([k, l]) => `<option value="${k}"${k === suite ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+          ${!running && ev.notes && suite === 'builtin' ? `<label class="bench-bg" title="Copies your memories into the benchmark's own memory first, so recall has to find the scripted facts among them. Your real memory is not changed."><input type="checkbox" id="bench-bgcb"${this.bg ? ' checked' : ''}> Among my ${App.num(ev.notes)} memories</label>` : ''}
           ${running ? `<button id="bench-stop">${icon('stop')} Stop</button>` : `<button class="primary" id="bench-run">${icon('play')} Run benchmark</button>`}
         </div></div>`;
     let body = '';
@@ -112,6 +134,16 @@ const MetricsPage = {
       if (s && s.n) body += this.benchResults(run, s);
     }
     host.innerHTML = head + body;
+    const ss = $('#bench-suite', host);
+    if (ss) ss.onchange = async () => {
+      // show this benchmark's latest run, if it has one
+      this.suite = ss.value;
+      const r = (this.ev?.runs || []).find(x => (x.suite || 'builtin') === this.suite);
+      this.evSel = r?.id || null;
+      this.evRun = null;
+      if (r) { try { this.evRun = await App.api('GET', `/api/evals/${r.id}`); } catch {} }
+      this.renderBench();
+    };
     const bgcb = $('#bench-bgcb', host);
     if (bgcb) bgcb.onchange = () => { this.bg = bgcb.checked; };
     const rb = $('#bench-run', host);
@@ -137,7 +169,7 @@ const MetricsPage = {
     const mark = ok => ok ? `<span class="ok" title="Correct">${icon('check')}</span>` : `<span class="no" title="Wrong">${icon('x')}</span>`;
     return `
       <div class="bench-scores" role="img" aria-label="Questions answered correctly: with memory ${m.correct ?? 0} of ${s.n}, without memory ${b.correct ?? 0} of ${s.n}">
-        ${scoreRow('With memory', m, 'b1')}${scoreRow('Whole conversation', b, 'b2')}
+        ${scoreRow('With memory', m, 'b1')}${s.by_condition.baseline ? scoreRow('Whole conversation', b, 'b2') : ''}
       </div>
       ${m.recall_questions ? `<p class="meta bench-recall">Retrieval on its own: the note with the answer was among the recalled memories for <b>${m.recall_hits} of ${m.recall_questions}</b> answerable questions.</p>` : ''}
       <div class="bench-grid">
@@ -151,10 +183,10 @@ const MetricsPage = {
           ${live ? `<tr><td>Answer cost (all questions)</td><td class="num">${App.money(m.answer_cost)}</td><td class="num">${App.money(b.answer_cost)}</td></tr>` : ''}
         </tbody></table></div>
       </div>
-      <p class="meta bench-foot">${real ? `${esc(run.answer_model)} answers, ${esc(run.memory_model)} memory${run.mode === 'subscription' ? ', through your subscription' : ''} · ` : ''}short-term memory ${run.settings?.short_term_messages ?? '–'} messages, ${run.settings?.recall_k ?? '–'} recalled, ${run.settings?.hops ?? '–'} hops${s.notes != null ? ` · ${s.notes} notes built` : ''}${live && s.total_cost != null ? ` · whole run ${App.money(s.total_cost)}` : ''} · <a href="#" id="bench-del">Delete run</a></p>
+      <p class="meta bench-foot">${run.grader === 'judge' ? `Graded by ${esc(run.memory_model)} against the right answers · ` : 'Scored by keyword rules · '}${real ? `${esc(run.answer_model)} answers, ${esc(run.memory_model)} memory${run.mode === 'subscription' ? ', through your subscription' : ''} · ` : ''}short-term memory ${run.settings?.short_term_messages ?? '–'} messages, ${run.settings?.recall_k ?? '–'} recalled, ${run.settings?.hops ?? '–'} hops${s.notes != null ? ` · ${s.notes} notes built` : ''}${live && s.total_cost != null ? ` · whole run ${App.money(s.total_cost)}` : ''} · <a href="#" id="bench-del">Delete run</a></p>
       <details class="tview"><summary>Show every answer</summary><div class="bench-qs">
-        ${qs.map((q, i) => `<div class="bench-q"><div class="qq"><b>${i + 1}. ${esc(q.q)}</b><span class="chip">${esc(q.cat)}</span></div>
-          ${['memory', 'baseline'].filter(c => q[c]).map(c => `<div class="qa">${mark(q[c].correct)}<span class="who">${c === 'memory' ? 'With memory' : 'Whole conversation'}</span><span class="ans"><span class="txt">${esc(q[c].answer || '(no answer)')}</span>${c === 'memory' && q[c].recalled?.length ? `<span class="rec">Recalled: ${q[c].recalled.map(esc).join(' · ')}${q[c].recall_hit === false ? ' <b class="miss">(the needed note was not recalled)</b>' : ''}</span>` : ''}</span></div>`).join('')}
+        ${qs.map((q, i) => `<div class="bench-q"><div class="qq"><b>${i + 1}. ${esc(q.q)}</b><span class="chip">${esc(q.cat)}</span></div>${q.gold ? `<div class="meta qgold">Right answer: ${esc(q.gold)}</div>` : ''}
+          ${['memory', 'baseline'].filter(c => q[c]).map(c => `<div class="qa">${mark(q[c].correct)}<span class="who">${c === 'memory' ? 'With memory' : 'Whole conversation'}</span><span class="ans"><span class="txt">${esc(q[c].answer || '(no answer)')}</span>${q[c].judge === false && q[c].judge_why ? `<span class="rec">Judge: ${esc(q[c].judge_why)}</span>` : ''}${c === 'memory' && q[c].recalled?.length ? `<span class="rec">Recalled: ${q[c].recalled.map(esc).join(' · ')}${q[c].recall_hit === false ? ' <b class="miss">(the needed note was not recalled)</b>' : ''}</span>` : ''}</span></div>`).join('')}
         </div>`).join('')}
       </div></details>`;
   },
@@ -162,13 +194,13 @@ const MetricsPage = {
   async startEval() {
     const ev = this.ev || {};
     if (ev.mode === 'live' || ev.mode === 'subscription') {
-      const e = ev.estimate || {};
+      const e = (ev.estimates || {})[this.suite || 'builtin'] || ev.estimate || {};
       const what = ev.mode === 'live' ? 'It costs real money (usually well under a dollar)' : 'It costs nothing extra but uses part of your subscription\'s usage limits';
       const ok = await App.ask({ title: 'Run the benchmark?', text: `This makes about ${e.answer_calls} answer calls and ${e.memory_calls} memory calls with your current models. ${what} and takes several minutes.${this.bg ? ` It runs among a copy of your ${App.num(ev.notes)} memories; your memory is not changed.` : ''}`, okText: 'Run it' });
       if (!ok) return;
     }
     try {
-      const run = await App.busy($('#bench-run'), () => App.api('POST', '/api/evals', { background: !!this.bg && !!ev.notes }));
+      const run = await App.busy($('#bench-run'), () => App.api('POST', '/api/evals', { background: (this.suite || 'builtin') === 'builtin' && !!this.bg && !!ev.notes, suite: this.suite || 'builtin' }));
       this.evSel = run.id; this.evRun = run;
       this.ev.runs = [run, ...this.ev.runs]; this.ev.running = true;
       this.renderBench();

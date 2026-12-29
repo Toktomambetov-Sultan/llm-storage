@@ -64,6 +64,8 @@ class Settings:
     agent_recall: bool = True         # Claude Code sessions (the hook) get relevant notes with each prompt
     agent_learn: bool = True          # ...and their conversations are learned once they go quiet
     agent_idle_min: float = 10.0      # minutes a session must be quiet before it is learned
+    auto_sleep: bool = True           # sleep on its own once a day while the app is idle
+    auto_deep_sleep: bool = True      # ...and then also fold episodes into facts and catch contradictions
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
@@ -93,6 +95,8 @@ class Settings:
             self.backend = "auto"
         self.agent_recall = bool(self.agent_recall)
         self.agent_learn = bool(self.agent_learn)
+        self.auto_sleep = bool(self.auto_sleep)
+        self.auto_deep_sleep = bool(self.auto_deep_sleep)
         try:
             self.agent_idle_min = float(min(max(float(self.agent_idle_min), 0.0), 1440.0))
         except (TypeError, ValueError):

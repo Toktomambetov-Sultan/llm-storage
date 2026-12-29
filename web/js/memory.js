@@ -9,7 +9,7 @@ const KIND_HELP = {
 const PAGE_SIZE = 60;                 // note cards drawn per page of the list
 
 const NoteView = {
-  async open(id) {
+  async open(id, opts = {}) {
     // the drawer opens at once with a placeholder, and fills in when the note arrives
     const key = 'note:' + id;
     App.openViewer({ title: 'Loading…', key, html: App.skeleton('doc') });
@@ -23,7 +23,7 @@ const NoteView = {
     const strength = Math.min(1, n.effective_strength / 2);
     const linkBtn = l => `<button class="nv-link" data-note="${l.id}">${icon('link')}<span style="flex:1;color:var(--ink)"><b>${esc(l.title || l.id)}</b>${l.why ? `<br><span>${esc(l.why)}</span>` : ''}</span></button>`;
     const html = `
-      <div class="row"><span class="kind ${n.kind}" title="${KIND_HELP[n.kind]}">${n.kind}</span>${n.tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}${n.superseded_by ? `<button class="chip warn" data-note="${n.superseded_by}">Outdated: replaced by a newer note →</button>` : ''}</div>
+      <div class="row"><span class="kind ${n.kind}" title="${KIND_HELP[n.kind]}">${n.kind}</span>${n.tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}${n.review === 'pending' ? `<span class="chip new" title="Learned on its own from a Claude Code session or an agent; already used for recall">new · not reviewed</span>` : ''}${n.superseded_by ? `<button class="chip warn" data-note="${n.superseded_by}">Outdated${n.replaced_on ? ` since ${App.when(n.replaced_on)}` : ''}: replaced by a newer note →</button>` : ''}</div>
       <div class="nv-content" id="nv-content">${esc(n.content)}</div>
       ${n.context ? `<div class="meta" style="font-size:13px">${icon('info')} ${esc(n.context)}</div>` : ''}
       <div class="nv-sec"><h4>Strength</h4>
@@ -36,14 +36,14 @@ const NoteView = {
         <dt>Keywords</dt><dd>${n.keywords.map(esc).join(', ') || '–'}</dd>
         <dt>Created</dt><dd>${App.when(n.created)}</dd>
         <dt>Updated</dt><dd>${App.when(n.updated)}</dd>
-        <dt>From</dt><dd>${n.origin?.app ? `${n.origin.app === 'claude-code' ? 'Claude Code' : 'claude.ai'}${n.origin.project && n.origin.project !== 'claude.ai' ? ` · ${esc(n.origin.project)}` : ''} · “${esc(n.origin.conversation || '')}”${n.origin.date ? `, ${App.when(n.origin.date)}` : ''} <a href="#/import">(imported)</a>` : n.source_chat === 'manual' ? 'Added by hand' : n.source_chat ? `<a href="#/chat/${n.source_chat}">a chat</a>` : '–'}</dd>
+        <dt>From</dt><dd>${n.origin?.via === 'mcp' ? `Saved by an agent${n.origin.project ? ` in ${esc(n.origin.project)}` : ''}${n.origin.date ? `, ${App.when(n.origin.date)}` : ''}` : n.origin?.via === 'sleep' ? `Drawn during sleep from ${(n.origin.from || []).length} events` : n.origin?.via === 'troubleshooting' ? `Troubleshooting case ${esc(n.origin.case || '')}${n.origin.project ? ` · ${esc(n.origin.project)}` : ''}` : n.origin?.app ? `${n.origin.app === 'claude-code' ? 'Claude Code' : 'claude.ai'}${n.origin.project && n.origin.project !== 'claude.ai' ? ` · ${esc(n.origin.project)}` : ''} · “${esc(n.origin.conversation || '')}”${n.origin.date ? `, ${App.when(n.origin.date)}` : ''} <a href="#/import">(imported)</a>` : n.source_chat === 'manual' ? 'Added by hand' : n.source_chat ? `<a href="#/chat/${n.source_chat}">a chat</a>` : '–'}</dd>
         <dt>File</dt><dd class="mono">${esc(n.path)}</dd>
       </dl></div>
       ${n.history.length ? `<div class="nv-sec"><h4>History</h4><div class="hist">${n.history.map(h => `<div><span class="meta">${App.when(h.at)}</span> · ${esc(h.what)}</div>`).join('')}</div></div>` : ''}
       <div class="nv-sec"><details><summary class="meta" style="cursor:pointer">The markdown file</summary><pre class="raw">${esc(n.markdown)}</pre></details></div>`;
     App.openViewer({
       title: n.title || n.id, key: 'note:' + n.id, html,
-      actions: `<button class="icon-btn" id="nv-copy" title="Copy id" aria-label="Copy note id">${icon('copy')}</button><button class="icon-btn" id="nv-edit" title="Edit" aria-label="Edit note">${icon('edit')}</button><button class="icon-btn" id="nv-del" title="Delete" aria-label="Delete note">${icon('trash')}</button>`,
+      actions: `${n.review === 'pending' ? `<button id="nv-keep" title="Keep: mark as reviewed">${icon('check')} Keep</button>` : ''}<button class="icon-btn" id="nv-copy" title="Copy id" aria-label="Copy note id">${icon('copy')}</button><button class="icon-btn" id="nv-edit" title="Edit" aria-label="Edit note">${icon('edit')}</button><button class="icon-btn" id="nv-del" title="Delete" aria-label="Delete note">${icon('trash')}</button>`,
       onMount: (root, acts) => {
         $$('[data-note]', root).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
         $('#nv-copy', acts).onclick = () => App.copy(n.id);
@@ -59,6 +59,14 @@ const NoteView = {
           } catch (e) { App.flash(e.message, { bad: true }); }
         };
         $('#nv-edit', acts).onclick = () => NoteView.edit(n, root);
+        const keep = $('#nv-keep', acts);
+        if (keep) keep.onclick = () => App.busy(keep, async () => {
+          await App.api('POST', '/api/memory/review/approve', { ids: [n.id] });
+          App.flash('Kept');
+          NoteView.open(n.id);
+          App.page?.refresh?.();
+        });
+        if (opts.edit) NoteView.edit(n, root);
       },
     });
   },
@@ -101,7 +109,7 @@ const MemoryPage = {
         <div class="grow"><h1>Long-term memory</h1><p>Every note is a markdown file that links to related notes. The agent writes, links and updates them after each exchange.</p></div>
         <div class="row">
           <button id="m-add">${icon('plusnote')} Add memory</button>
-          <button id="m-sleep" title="Consolidate: merge duplicates, link close notes, report faded ones">${icon('sleep')} Sleep</button>
+          <span class="menu-host"><button id="m-sleep" aria-haspopup="menu" aria-expanded="false" title="Consolidate memory">${icon('sleep')} Sleep ${icon('down')}</button></span>
           <span class="menu-host"><button class="icon-btn" id="m-more" aria-label="More memory actions" aria-haspopup="menu" aria-expanded="false">${icon('more')}</button></span>
         </div>
       </div>
@@ -110,6 +118,7 @@ const MemoryPage = {
         <div class="row"><input type="search" id="m-test" placeholder="e.g. What do you know about my family?" aria-label="Recall test query"><button id="m-test-go" class="primary">Recall</button></div>
         <div id="m-test-out"></div>
       </div>
+      <div id="m-review" class="review-bar" hidden></div>
       <div class="toolbar">
         <div class="search">${icon('search')}<input type="search" id="m-q" placeholder="Search notes" aria-label="Search notes" value="${esc(this.q)}"></div>
         <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ['episodic', 'Episodic'], ['semantic', 'Semantic'], ['procedural', 'Procedural']].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
@@ -122,7 +131,10 @@ const MemoryPage = {
     $$('.seg button', el).forEach(b => b.onclick = () => { this.kind = b.dataset.k; $$('.seg button', el).forEach(x => x.setAttribute('aria-pressed', x === b)); this.refresh(); });
     $('#m-sort').onchange = e => { this.sort = e.target.value; this.refresh(); };
     $('#m-add').onclick = () => this.add();
-    $('#m-sleep').onclick = () => this.sleep();
+    $('#m-sleep').onclick = e => App.menu(e.currentTarget, [
+      { label: 'Light sleep', sub: 'Merge duplicates, link close notes. No model.', icon: 'sleep', run: () => this.sleep(false) },
+      { label: 'Deep sleep', sub: 'Also turn events into lasting facts and retire contradicted ones. A few memory-model calls.', icon: 'spark', run: () => this.sleep(true) },
+    ]);
     $('#m-more').onclick = e => App.menu(e.currentTarget, [
       { label: 'Rebuild index from files', sub: 'After editing the markdown files by hand', icon: 'refresh', run: () => this.reindex() },
       { label: 'Copy notes folder path', icon: 'folder', run: () => App.copy(App.status?.notes_dir || '') },
@@ -134,6 +146,61 @@ const MemoryPage = {
     $('#m-test').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); test(); } };
     this.refresh();
   },
+
+  // Notes learned on their own (Claude Code sessions in the background, agents over MCP) are used
+  // right away and wait here until the user keeps, edits or deletes them.
+  async refreshReview() {
+    const bar = $('#m-review');
+    if (!bar) return;
+    let r;
+    try { r = await App.api('GET', '/api/memory/review', undefined, { quiet: true }); } catch { return; }
+    if (!document.contains(bar)) return;
+    this._review = r;
+    if (!r.count) { bar.hidden = true; if (this.reviewing) { this.reviewing = false; this.refresh(); } return; }
+    bar.hidden = false;
+    const one = r.count === 1;
+    const what = `${one ? 'note' : 'notes'} Brain learned on ${one ? 'its' : 'their'} own since ${App.when(r.since)}`;
+    bar.innerHTML = this.reviewing
+      ? `<span class="grow"><span><b>To review:</b> ${r.count} ${what}. ${one ? 'It is' : 'They are'} already used for recall.</span></span>
+         <button id="rv-all">${icon('check')} Keep ${one ? 'it' : 'all'}</button><button id="rv-close" class="ghost">Back to all notes</button>`
+      : `<span class="grow">${icon('brain')}<span><b>${r.count} new</b> ${what}.</span></span><button id="rv-open" class="primary">Review</button>`;
+    const open = $('#rv-open', bar), close = $('#rv-close', bar), all = $('#rv-all', bar);
+    if (open) open.onclick = () => { this.reviewing = true; this.refresh(); };
+    if (close) close.onclick = () => { this.reviewing = false; this.refresh(); };
+    if (all) all.onclick = () => App.busy(all, async () => {
+      const x = await App.api('POST', '/api/memory/review/approve', {});
+      App.flash(`Kept ${x.approved} note${x.approved === 1 ? '' : 's'}`);
+      this.reviewing = false; this.refresh();
+    });
+  },
+
+  renderReview(list) {
+    const notes = this._review?.notes || [];
+    $('#m-count').textContent = '';
+    if (!notes.length) { list.innerHTML = `<div class="empty-state">${icon('check')}<h3>Nothing to review</h3><p>Every note learned on its own has been looked at.</p></div>`; return; }
+    list.innerHTML = `<div class="review-list">${notes.map((n, i) => `
+      <div class="rv-item" data-id="${n.id}" style="animation-delay:${Math.min(i, 20) * 20}ms">
+        <div class="rv-main" data-note="${n.id}" role="button" tabindex="0">
+          <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span><span class="chip">${esc(n.source)}</span><span class="when">${App.ago(n.created)}</span></span>
+          <h3>${esc(n.title || n.content.slice(0, 60))}</h3>
+          <p>${esc(n.content)}</p>
+        </div>
+        <div class="rv-acts">
+          <button data-keep="${n.id}">${icon('check')} Keep</button>
+          <button data-edit="${n.id}" class="ghost">Edit</button>
+          <button data-del="${n.id}" class="ghost danger">${icon('trash')} Delete</button>
+        </div>
+      </div>`).join('')}</div>`;
+    const gone = id => {
+      const el = list.querySelector(`.rv-item[data-id="${id}"]`);
+      if (el) el.classList.add('out');
+      setTimeout(() => { if (el) el.remove(); this.refreshReview(); }, 220);
+    };
+    $$('[data-note]', list).forEach(b => { b.onclick = () => NoteView.open(b.dataset.note); b.onkeydown = e => { if (e.key === 'Enter') NoteView.open(b.dataset.note); }; });
+    $$('[data-keep]', list).forEach(b => b.onclick = () => App.busy(b, async () => { await App.api('POST', '/api/memory/review/approve', { ids: [b.dataset.keep] }); gone(b.dataset.keep); }));
+    $$('[data-edit]', list).forEach(b => b.onclick = () => NoteView.open(b.dataset.edit, { edit: true }));
+    $$('[data-del]', list).forEach(b => b.onclick = () => App.busy(b, async () => { await App.api('DELETE', `/api/memory/notes/${b.dataset.del}`); App.flash('Deleted'); gone(b.dataset.del); }));
+  },
   unmount() { this._io?.disconnect(); },
   update(param) { this.refresh(); if (param) NoteView.open(param); },
   onStatus(s) { if (this._lastCount !== undefined && s.notes !== this._lastCount) this.refresh(); },
@@ -141,6 +208,9 @@ const MemoryPage = {
   async refresh() {
     const list = $('#m-list');
     if (!list) return;
+    await this.refreshReview();
+    $('.toolbar', this.el)?.toggleAttribute('hidden', !!this.reviewing);
+    if (this.reviewing) { this._io?.disconnect(); return this.renderReview(list); }
     let data;
     const seq = this._seq = (this._seq || 0) + 1;              // typing fast: only the last answer counts
     if (!list.querySelector('.skel-wrap')) list.classList.add('refreshing');
@@ -180,7 +250,7 @@ const MemoryPage = {
   cardHTML(n, i) {
     return `
       <button class="ncard${n.superseded_by ? ' superseded' : ''}" data-note="${n.id}" style="animation-delay:${Math.min(i % PAGE_SIZE, 20) * 20}ms">
-        <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span>${n.superseded_by ? '<span class="chip warn">outdated</span>' : ''}<span class="when">${App.ago(n.created)}</span></span>
+        <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span>${n.superseded_by ? '<span class="chip warn">outdated</span>' : ''}${n.review === 'pending' ? '<span class="chip new" title="Learned on its own; not reviewed yet">new</span>' : ''}<span class="when">${App.ago(n.created)}</span></span>
         <h3>${esc(n.title || n.content.slice(0, 60))}</h3>
         <p>${esc(n.content)}</p>
         ${n.tags.length ? `<span class="tags">${n.tags.slice(0, 4).map(t => `<span class="chip">${esc(t)}</span>`).join('')}</span>` : ''}
@@ -220,20 +290,22 @@ const MemoryPage = {
     } catch (e) { App.flash(e.message, { bad: true }); }
   },
 
-  async sleep() {
+  async sleep(deep = false) {
     const b = $('#m-sleep');
     b.disabled = true;
-    b.innerHTML = `<span class="spinner"></span> Sleeping…`;
+    b.innerHTML = `<span class="spinner"></span> ${deep ? 'Deep sleep…' : 'Sleeping…'}`;
     try {
-      const r = await App.api('POST', '/api/memory/consolidate');
+      const r = await App.api('POST', '/api/memory/consolidate', { deep });
       const parts = [];
+      if (r.folded?.length) parts.push(`${r.folded.length} lasting fact${r.folded.length === 1 ? '' : 's'} drawn from events`);
+      if (r.contradictions?.length) parts.push(`${r.contradictions.length} contradicted fact${r.contradictions.length === 1 ? '' : 's'} retired`);
       if (r.merged.length) parts.push(`merged ${r.merged.length} duplicate${r.merged.length === 1 ? '' : 's'}`);
       if (r.linked.length) parts.push(`found ${r.linked.length} new link${r.linked.length === 1 ? '' : 's'}`);
       if (r.faded.length) parts.push(`${r.faded.length} faded note${r.faded.length === 1 ? '' : 's'}`);
-      App.flash(parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy');
+      App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }
-    finally { b.disabled = false; b.innerHTML = `${icon('sleep')} Sleep`; }
+    finally { b.disabled = false; b.innerHTML = `${icon('sleep')} Sleep ${icon('down')}`; }
   },
 
   async reindex() {

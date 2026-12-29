@@ -59,6 +59,7 @@ class Agent:
         self.demo = DemoLLM(float(os.environ.get("BRAIN_DEMO_DELAY", "0.012")))
         self.sub = SubscriptionInfo()
         self._cc: ClaudeCodeLLM | None = None
+        self.learn = True                 # off for benchmark questions: answer from memory, write nothing
 
     # ---------------- which model ----------------
     def llm(self):
@@ -160,9 +161,11 @@ class Agent:
             # an unanswered message (a failed turn) before this one: fold it in
             text = msgs.pop()["content"] + "\n\n" + text
         if memory_on:
-            notes = "\n".join(
-                f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}">{r.note.content}</note>'
-                for r in recalled)
+            def tag(r):
+                until = self.memory.replaced_on(r.note)
+                old = f' replaced_on="{until[:10]}" replaced_by="{r.note.superseded_by}"' if until else ''
+                return f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}"{old}>{r.note.content}</note>'
+            notes = "\n".join(tag(r) for r in recalled)
             block = (f"<recalled_memories today=\"{datetime.now():%Y-%m-%d %A}\">\n"
                      f"{notes or '(nothing related in long-term memory)'}\n</recalled_memories>\n\n")
             content = block + text
@@ -293,7 +296,7 @@ class Agent:
 
         # ---- memorize: after the answer, in order per chat; a stop skips the answer's part
         try:
-            if memory_on and not error:
+            if memory_on and not error and self.learn:
                 if prev and prev.task and not prev.finished:
                     try:
                         await asyncio.shield(prev.task)

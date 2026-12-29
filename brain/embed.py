@@ -1,6 +1,6 @@
 """Text embeddings for similarity search.
 
-Uses all-MiniLM-L6-v2 (the model A-MEM uses) through fastembed, run locally. Until it has
+Runs a small local model through fastembed (MODELS below; $BRAIN_EMBED_MODEL picks one). Until it has
 loaded, or if it cannot load (no internet on first run), a hashed bag-of-words embedder
 stands in, so the app always works; vectors record which embedder made them and are
 re-made when it changes.
@@ -9,12 +9,32 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import threading
 
 import numpy as np
 
 log = logging.getLogger("brain.embed")
+
+# label -> fastembed id, vector size, the similarity above which two notes are worth linking, and
+# above which they say the same thing (each model has its own scale: bge scores everything higher)
+MODELS = {
+    "all-MiniLM-L6-v2": {"id": "sentence-transformers/all-MiniLM-L6-v2", "dim": 384, "link_t": 0.45, "dup_t": 0.95},
+    "bge-small-en-v1.5": {"id": "BAAI/bge-small-en-v1.5", "dim": 384, "link_t": 0.72, "dup_t": 0.97},
+    "paraphrase-multilingual-MiniLM-L12-v2": {"id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "dim": 384, "link_t": 0.55, "dup_t": 0.95},
+    "snowflake-arctic-embed-s": {"id": "snowflake/snowflake-arctic-embed-s", "dim": 384, "link_t": 0.6, "dup_t": 0.96},
+}
+# ONNX runtime starts a thread per core for each model by default, and idle threads keep spinning for a
+# while: the embedder, run just before the re-ranker in every recall, then slowed it from 0.2 s to 1 s.
+# A few threads each are as fast for one query, and leave the cores to each other.
+THREADS = max(1, min(4, os.cpu_count() or 1))
+DEFAULT_MODEL = "all-MiniLM-L6-v2"
+
+
+def model_label() -> str:
+    m = os.environ.get("BRAIN_EMBED_MODEL", DEFAULT_MODEL)
+    return m if m in MODELS else DEFAULT_MODEL
 
 WORD_RE = re.compile(r"[a-zA-Z0-9\u00C0-\u024F\u0400-\u04FF']+")
 STOP = set("""a an the and or but if then else of to in on at by for with from as is are was were be been being
@@ -66,7 +86,9 @@ class HashEmbedder:
 class Embedder:
     """The real model once loaded, the hash embedder until then."""
 
-    def __init__(self, load_model: bool = True):
+    def __init__(self, load_model: bool = True, model: str | None = None):
+        self.label = model if model in MODELS else model_label()
+        self.info = MODELS[self.label]
         self._fallback = HashEmbedder()
         self._model = None
         self.status = "loading" if load_model else "off"
@@ -89,7 +111,7 @@ class Embedder:
         try:
             from fastembed import TextEmbedding
 
-            m = TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
+            m = TextEmbedding(self.info["id"], threads=THREADS)
             list(m.embed(["warm up"]))
             with self._lock:
                 self._model = m
@@ -107,11 +129,19 @@ class Embedder:
 
     @property
     def name(self) -> str:
-        return "all-MiniLM-L6-v2" if self._model is not None else self._fallback.name
+        return self.label if self._model is not None else self._fallback.name
 
     @property
     def dim(self) -> int:
-        return 384 if self._model is not None else self._fallback.dim
+        return self.info["dim"] if self._model is not None else self._fallback.dim
+
+    @property
+    def link_threshold(self) -> float:
+        return self.info["link_t"] if self._model is not None else 0.3
+
+    @property
+    def dup_threshold(self) -> float:
+        return self.info["dup_t"] if self._model is not None else 0.9
 
     def embed(self, texts: list[str]) -> np.ndarray:
         if not texts:
@@ -126,8 +156,17 @@ class Embedder:
         return vecs / norms
 
     def name_for(self, vec: np.ndarray) -> str:
-        """Which embedder made a vector, told by its size (the model's 384, the stand-in's 256)."""
-        return "all-MiniLM-L6-v2" if vec.shape[-1] == 384 else self._fallback.name
+        """Which embedder made a vector, told by its size (the model's, or the stand-in's 256)."""
+        return self.label if vec.shape[-1] == self.info["dim"] else self._fallback.name
 
     def embed_one(self, text: str) -> np.ndarray:
         return self.embed([text])[0]
+
+    def embed_query(self, text: str) -> np.ndarray:
+        """A search query. Some models (bge) embed queries with an instruction prefix."""
+        with self._lock:
+            m = self._model
+        if m is None or not hasattr(m, "query_embed"):
+            return self.embed_one(text)
+        v = np.array(list(m.query_embed(text or " "))[0], dtype=np.float32)
+        return v / (np.linalg.norm(v) or 1.0)

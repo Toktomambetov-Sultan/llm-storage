@@ -26,6 +26,7 @@ from .bridge import Bridge
 from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
+from .sleep import AutoSleep
 from .store import Store
 
 WEB = config.WEB_DIR
@@ -48,10 +49,14 @@ def init_state(load_model: bool = True) -> None:
     S.store = Store(config.DB_PATH)
     S.embedder = Embedder(load_model=load_model)
     S.memory = MemorySystem(S.store, S.embedder, config.NOTES_DIR)
+    if load_model:
+        from .rerank import Reranker
+        S.memory.reranker = Reranker()       # loads in the background; recall works without it meanwhile
     S.agent = Agent(S.store, S.memory)
     S.evals = Evals(S.embedder, S.agent.llm)
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
+    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -62,8 +67,10 @@ async def lifespan(app: FastAPI):
     if not hasattr(S, "store"):
         init_state(load_model=os.environ.get("BRAIN_NO_MODEL") != "1")
     S.bridge.start()
+    S.sleep.start()
     yield
     S.bridge.stop()
+    S.sleep.stop()
     for cid in list(S.agent.turns):
         S.agent.stop(cid)
     S.evals.stop()
@@ -75,6 +82,10 @@ app = FastAPI(title="Brain memory", lifespan=lifespan)
 
 @app.middleware("http")
 async def no_cache(request: Request, call_next):
+    if request.method != "GET" and request.url.path.startswith("/api/") and not request.url.path.startswith("/api/agent"):
+        sl = getattr(S, "sleep", None)
+        if sl:
+            sl.touch()                       # the user is doing something: don't sleep under them
     resp = await call_next(request)
     if request.url.path.startswith(("/api", "/ui")) or request.url.path in ("/", "/how"):
         resp.headers["Cache-Control"] = "no-store"
@@ -105,6 +116,7 @@ def status():
         "mode": S.agent.mode(), "has_key": bool(config.api_key()), "key_source": config.key_source(),
         "backend": s.backend, "subscription": S.agent.sub.refresh().to_dict(),
         "force_demo": s.force_demo, "embedder": S.embedder.name, "embedder_status": S.embedder.status,
+        "reranker": getattr(S.memory.reranker, "status", "off"),
         "notes": S.store.note_count(), "chats": len(S.store.list_chats()), "running": S.agent.running_chats(),
         "answer_model": s.answer_model, "memory_model": s.memory_model, "notes_dir": str(config.NOTES_DIR),
         "uptime": int(time.time() - STARTED),
@@ -340,6 +352,7 @@ class NoteIn(BaseModel):
     tags: list[str] | None = None
     keywords: list[str] | None = None
     context: str | None = None
+    cwd: str | None = None             # saved by an agent (MCP): the folder it works in names the project
 
 
 @app.post("/api/memory/notes")
@@ -351,7 +364,12 @@ async def add_note(body: NoteIn):
         raise HTTPException(413, "A note can be at most 8,000 characters.")
     s = config.load_settings()
     try:
-        events, _ = await S.memory.add_manual(S.agent.llm(), text, s.memory_model, s.link_k, s.evolution, body.kind)
+        origin = None
+        if body.cwd:
+            from .importer import project_name
+            origin = {"app": "claude-code", "project": project_name(body.cwd), "via": "mcp", "date": N.now_iso(),
+                      "review": "pending"}
+        events, _ = await S.memory.add_manual(S.agent.llm(), text, s.memory_model, s.link_k, s.evolution, body.kind, origin)
     except LLMError as e:
         raise HTTPException(502, str(e))
     return {"events": events}
@@ -377,8 +395,36 @@ def edit_note(nid: str, body: NoteIn):
         n.keywords = [t.strip()[:40] for t in body.keywords if t.strip()][:12]
     if body.context is not None:
         n.context = body.context.strip()[:500]
+    n.review = ""                       # edited by the user: looked at
     S.memory.save(n)
     return get_note(nid)
+
+
+@app.get("/api/memory/review")
+def review_queue():
+    """Notes learned on their own (Claude Code sessions, agents via MCP) that the user hasn't looked at.
+    They are used for recall already; here they can be kept, edited or deleted."""
+    s = config.load_settings()
+    notes = sorted((n for n in S.store.all_notes() if n.review == "pending"), key=lambda n: n.created, reverse=True)
+    views = [{**S.memory.note_view(n, s.half_life_days), "source": S.memory.source_of(n)} for n in notes]
+    return {"notes": views, "count": len(views), "since": views[-1]["created"] if views else None}
+
+
+class ReviewIn(BaseModel):
+    ids: list[str] | None = None        # none: every pending note
+
+
+@app.post("/api/memory/review/approve")
+def review_approve(body: ReviewIn):
+    want = set(body.ids) if body.ids is not None else None
+    done = 0
+    for n in S.store.all_notes():
+        if n.review == "pending" and (want is None or n.id in want):
+            n.review = ""
+            n.history.append({"at": N.now_iso(), "what": "kept after review"})
+            S.memory.save(n, reembed=False)
+            done += 1
+    return {"approved": done, "left": sum(1 for n in S.store.all_notes() if n.review == "pending")}
 
 
 @app.delete("/api/memory/notes/{nid}")
@@ -386,6 +432,11 @@ def delete_note(nid: str):
     note_or_404(nid)
     S.memory.delete(nid)
     return {"ok": True}
+
+
+@app.get("/api/memory/sleep")
+def sleep_state():
+    return S.sleep.state()
 
 
 @app.get("/api/memory/graph")
@@ -405,10 +456,16 @@ def search(body: SearchIn):
     return {"items": [r.to_dict() for r in res], "ms": int((time.perf_counter() - t0) * 1000)}
 
 
+class SleepIn(BaseModel):
+    deep: bool = False                 # also fold episodes into facts and catch contradictions (model calls)
+
+
 @app.post("/api/memory/consolidate")
-def consolidate():
+async def consolidate(body: SleepIn | None = None):
     try:
-        return S.memory.consolidate(config.load_settings().half_life_days)
+        return await S.sleep.sleep_now(deep=bool(body and body.deep))
+    except LLMError as e:
+        raise HTTPException(502, str(e))
     except OSError as e:
         raise HTTPException(503, f"Sleep stopped: a note file couldn't be written ({e.strerror or e}). "
                                  "Something may have it open; try again in a moment.") from None
@@ -507,6 +564,7 @@ class RecallIn(BaseModel):
     k: int = 5
     min_score: float | None = None
     hook: bool = False                 # from the hook: honours the "agent_recall" switch
+    transcript: str = ""               # the hook's session transcript: lets Brain check later whether the notes were used
 
 
 @app.get("/api/agent")
@@ -520,7 +578,13 @@ def agent_recall(body: RecallIn):
         return {"project": "", "notes": [], "context": "", "off": True}
     t0 = time.perf_counter()
     kw = {} if body.min_score is None else {"min_score": body.min_score}
-    out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, **kw)
+    tr = ""
+    if body.hook and body.transcript:
+        try:
+            tr = str(S.bridge.transcript(body.transcript))
+        except ValueError:
+            tr = ""
+    out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, transcript=tr, **kw)
     out["ms"] = int((time.perf_counter() - t0) * 1000)
     return out
 
@@ -546,21 +610,34 @@ async def agent_learn_run():
     return {"started": bool(job), "job": job, **S.bridge.status()}
 
 
+@app.post("/api/agent/trouble/sync")
+async def agent_trouble_sync():
+    """Read the approved troubleshooting cases into notes now (the loop does it every 10 minutes)."""
+    return await asyncio.to_thread(S.bridge.sync_trouble)
+
+
 @app.get("/api/evals")
 def list_evals():
+    from .evals import SUITES
+    from . import benchmarks
     return {"runs": S.evals.list(), "running": S.evals.running(), "estimate": calls_estimate(), "mode": S.agent.mode(),
-            "notes": S.store.note_count()}
+            "notes": S.store.note_count(), "estimates": {k: calls_estimate(k) for k in SUITES},
+            "own_questions": len(benchmarks.own_questions())}
 
 
 class EvalIn(BaseModel):
     background: bool = False      # run among a copy of the user's real memories
+    suite: str = "builtin"        # builtin | longmemeval | own
 
 
 @app.post("/api/evals")
 async def start_eval(body: EvalIn | None = None):
     if S.evals.running():
         raise HTTPException(409, "A benchmark is already running.")
-    return S.evals.start(background=bool(body and body.background))
+    try:
+        return S.evals.start(background=bool(body and body.background), suite=(body.suite if body else "builtin"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/evals/stop")

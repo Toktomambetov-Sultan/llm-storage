@@ -463,6 +463,8 @@ const App = {
         ${rng('s-link', 'Link candidates', 0, 15, 1, s.link_k, 'How many similar notes a new note is compared with to choose its links.')}
         ${rng('s-hl', 'Forgetting half-life (days)', 1, 365, 1, Math.round(s.half_life_days), 'An unused memory loses half its strength in this time. Important notes fade slower.')}
         <label class="check-row"><input type="checkbox" id="s-evo" ${s.evolution ? 'checked' : ''}><span>Memory evolution<br><small class="meta">A new note may update the context and tags of notes it links to (A-MEM).</small></span></label>
+        <label class="check-row"><input type="checkbox" id="s-asleep" ${s.auto_sleep ? 'checked' : ''}><span>Sleep on its own<br><small class="meta">Once a day, after 30 minutes with nothing happening: merge duplicates and link close notes.</small></span></label>
+        <label class="check-row"><input type="checkbox" id="s-adeep" ${s.auto_deep_sleep ? 'checked' : ''}><span>Deep sleep<br><small class="meta">Then also turn related events into lasting facts and retire facts that newer ones contradict. A few calls to the memory model.</small></span></label>
       </div>
       <div class="set-sec"><h4>Claude Code sessions</h4>
         <p class="meta">With the hook installed (<code>brain hook install</code>), every Claude Code session on this computer can use this memory.</p>
@@ -491,6 +493,8 @@ const App = {
         $('#s-evo', root).onchange = e => save({ evolution: e.target.checked });
         $('#s-arecall', root).onchange = e => save({ agent_recall: e.target.checked });
         $('#s-alearn', root).onchange = e => save({ agent_learn: e.target.checked });
+        $('#s-asleep', root).onchange = e => save({ auto_sleep: e.target.checked });
+        $('#s-adeep', root).onchange = e => save({ auto_deep_sleep: e.target.checked });
         $('#s-backend', root).onchange = async e => { await save({ backend: e.target.value, force_demo: false }); await App.poll(); App.openSettingsAgain(); };
         const keyIn = $('#s-key', root);
         const saveKey = async () => {
