@@ -1,15 +1,19 @@
-// The knowledge graph: notes as nodes (colour = kind, size = strength), links as edges
-// (thickness = weight). Force layout on a canvas; drag nodes, pan, wheel/pinch zoom, hover for
+// The knowledge graph: notes as nodes (colour = kind, project or topic; size = strength), links as edges
+// (thickness = weight, dashed = made only because two notes read alike). The most linked notes are always named. Force layout on a canvas; drag nodes, pan, wheel/pinch zoom, hover for
 // details, click to open. Notes recalled in the latest turn pulse.
+const HUBS = 10;            // this many of the most linked notes keep their name at any zoom
+const GROUPS = 6;           // colours for the largest projects or topics; more could not be told apart, so the rest is "Other"
+const bare = s => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
 const GraphPage = {
   mount(el) {
     this.el = el;
     el.insertAdjacentHTML('beforeend', `<div class="graph-wrap" id="gwrap">
       <canvas id="gcanvas" aria-label="Knowledge graph of memory notes" role="img"></canvas>
       <div class="graph-ui">
-        <div class="graph-card"><h1>Knowledge graph</h1><div class="legend" style="margin-top:6px">
-          <span><i style="background:var(--epi)"></i>Episodic</span><span><i style="background:var(--sem)"></i>Semantic</span><span><i style="background:var(--pro)"></i>Procedural</span>
-          <span class="meta" id="gcount"></span></div></div>
+        <div class="graph-card graph-head"><div class="row"><h1>Knowledge graph</h1><span class="meta" id="gcount"></span>
+          <select id="gcolor" aria-label="Color notes by"><option value="kind">Color by kind</option><option value="project">Color by project</option><option value="topic">Color by topic</option></select></div>
+          <div class="legend" id="glegend" role="group" aria-label="Colors: press one to show only its notes"></div></div>
         <span class="spacer"></span>
         <div class="graph-card row" style="padding:6px">
           <select id="gsource" aria-label="Show notes from" hidden></select>
@@ -26,7 +30,11 @@ const GraphPage = {
     this.ctx = this.cv.getContext('2d');
     this.view = { x: 0, y: 0, k: 1 };
     this.nodes = []; this.edges = []; this.byId = {};
-    this.hover = null; this.drag = null; this.q = '';
+    this.hover = null; this.drag = null; this.q = ''; this.only = null;
+    this.colorBy = localStorage.getItem('brain.graph.color') || 'kind';
+    if (!['kind', 'project', 'topic'].includes(this.colorBy)) this.colorBy = 'kind';
+    $('#gcolor').value = this.colorBy;
+    $('#gcolor').onchange = e => { this.colorBy = e.target.value; localStorage.setItem('brain.graph.color', this.colorBy); this.only = null; this.group(); };
     this.resize = () => this.size();
     addEventListener('resize', this.resize);
     this._theme = () => this.readColors();
@@ -56,6 +64,9 @@ const GraphPage = {
     const cs = getComputedStyle(document.documentElement);
     const g = v => cs.getPropertyValue(v).trim();
     this.colors = { episodic: g('--epi'), semantic: g('--sem'), procedural: g('--pro'), line: g('--line-2'), ink: g('--ink'), muted: g('--muted'), bg: g('--bg'), accent: g('--accent'), panel: g('--panel') };
+    this.colors.groups = Array.from({ length: GROUPS }, (_, i) => g(`--series-${i + 1}`));
+    this.colors.other = g('--faint');
+    if (this.g) this.group();
   },
 
   size() {
@@ -92,8 +103,55 @@ const GraphPage = {
     if (ov) { ov.classList.add('gone'); setTimeout(() => ov.remove(), 400); }
   },
 
+  // Which colour each note has. Worked out over all notes, so the source filter never repaints any.
+  group() {
+    const all = this.g.nodes, C = this.colors;
+    let of, names;
+    if (this.colorBy === 'kind') {
+      of = Object.fromEntries(all.map(n => [n.id, n.kind]));
+      names = ['episodic', 'semantic', 'procedural'].map(k => [k, C[k], k[0].toUpperCase() + k.slice(1)]);
+    } else {
+      const count = {}, add = k => { if (k) count[k] = (count[k] || 0) + 1; };
+      if (this.colorBy === 'project') { of = Object.fromEntries(all.map(n => [n.id, n.source || ''])); Object.values(of).forEach(add); }
+      else {
+        // a note's topic is its most widely used tag; tags that only repeat a project's name say nothing new
+        const projects = [...new Set(all.map(n => bare(n.source)))].filter(Boolean);
+        const isProject = t => t.length > 3 && projects.some(p => p.includes(t) || t.includes(p));
+        const tags = Object.fromEntries(all.map(n => [n.id, [...new Set(n.tags.map(t => t.toLowerCase().trim()))].filter(t => t && !isProject(bare(t)))]));
+        const used = {};
+        Object.values(tags).flat().forEach(t => { used[t] = (used[t] || 0) + 1; });
+        of = Object.fromEntries(all.map(n => [n.id, tags[n.id].sort((a, b) => used[b] - used[a] || (a < b ? -1 : 1))[0] || '']));
+        Object.values(of).forEach(add);
+      }
+      const top = Object.entries(count).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, GROUPS).map(x => x[0]);
+      names = top.map((k, i) => [k, C.groups[i], k]);
+      const shown = new Set(top);
+      let rest = false;
+      for (const id in of) if (!shown.has(of[id])) { of[id] = '\0other'; rest = true; }
+      if (rest) names.push(['\0other', C.other, 'Other']);
+    }
+    this.groupOf = of;
+    this.groupColor = Object.fromEntries(names.map(([k, c]) => [k, c]));
+    if (this.only && !(this.only in this.groupColor)) this.only = null;
+    const box = $('#glegend');
+    if (!box) return;
+    box.innerHTML = names.map(([, c, label], i) => `<button type="button" data-i="${i}" title="Show only these notes"><i style="background:${c}"></i>${esc(label)}</button>`).join('');
+    const mark = () => $$('button', box).forEach((b, i) => { b.setAttribute('aria-pressed', this.only === names[i][0]); b.classList.toggle('off', !!this.only && this.only !== names[i][0]); });
+    $$('button', box).forEach((b, i) => b.onclick = () => { this.only = this.only === names[i][0] ? null : names[i][0]; this.findHubs(); mark(); });
+    mark();
+    this.findHubs();
+  },
+
+  // the most linked notes, or with one colour picked the most linked of that colour
+  findHubs() {
+    if (!this.deg) { this.hubs = new Set(); return; }
+    this.hubs = new Set(this.nodes.filter(n => this.deg[n.id] && (!this.only || this.groupOf[n.id] === this.only))
+      .sort((a, b) => this.deg[b.id] - this.deg[a.id] || b.r - a.r).slice(0, HUBS));
+  },
+
   build(refit) {
     const g = this.g;
+    this.group();
     const keep = this.src ? new Set(g.nodes.filter(n => n.source === this.src).map(n => n.id)) : null;
     const old = refit ? {} : this.byId;
     this.nodes = g.nodes.filter(n => !keep || keep.has(n.id)).map((n, i) => {
@@ -106,6 +164,7 @@ const GraphPage = {
     this.edges = g.edges.filter(e => this.byId[e.source] && this.byId[e.target]).map(e => ({ ...e, s: this.byId[e.source], t: this.byId[e.target] }));
     this.deg = {};
     this.edges.forEach(e => { this.deg[e.source] = (this.deg[e.source] || 0) + 1; this.deg[e.target] = (this.deg[e.target] || 0) + 1; });
+    this.findHubs();
     $('#gcount').textContent = `${this.nodes.length} note${this.nodes.length === 1 ? '' : 's'} · ${this.edges.length} link${this.edges.length === 1 ? '' : 's'}`;
     $('#gempty').hidden = this.nodes.length > 0;
     this.hover = null;
@@ -235,7 +294,7 @@ const GraphPage = {
       const tip = $('#gtip');
       if (n) {
         tip.hidden = false;
-        tip.innerHTML = `<b>${esc(n.title)}</b><span class="kind ${n.kind}">${n.kind}</span> <span class="meta">${this.deg[n.id] || 0} links · strength ${n.strength.toFixed(2)} · ${esc(n.source || '')}</span>${n.superseded ? '<br><span class="chip warn">outdated</span>' : ''}`;
+        tip.innerHTML = `<b>${esc(n.title)}</b><span class="kind ${n.kind}">${n.kind}</span> <span class="meta">${this.deg[n.id] || 0} links · strength ${n.strength.toFixed(2)} · ${esc(n.source || '')}${n.tags.length ? '<br>' + n.tags.slice(0, 4).map(esc).join(' · ') : ''}</span>${n.superseded ? '<br><span class="chip warn">outdated</span>' : ''}`;
         const tx = Math.min(p.x + 14, this.w - 290), ty = Math.min(p.y + 14, this.h - 90);
         tip.style.left = tx + 'px'; tip.style.top = ty + 'px';
       } else tip.hidden = true;
@@ -274,18 +333,22 @@ const GraphPage = {
     c.scale(v.k, v.k);
     const hl = this.hover ? new Set([this.hover.id, ...this.edges.filter(e => e.s === this.hover || e.t === this.hover).flatMap(e => [e.source, e.target])]) : null;
     const recalled = new Set(App.lastRecall || []);
+    const only = this.only ? n => this.groupOf[n.id] === this.only : null;
+    const faded = n => (hl && !hl.has(n.id)) || (match && !match(n)) || (only && !only(n) && this.hover !== n);
     const match = this.q ? n => n.title.toLowerCase().includes(this.q) || n.tags.some(t => t.toLowerCase().includes(this.q)) : null;
     for (const e of this.edges) {
       const on = hl && hl.has(e.source) && hl.has(e.target);
       c.strokeStyle = on ? C.accent : C.line;
-      c.globalAlpha = hl && !on ? 0.25 : 1;
+      c.globalAlpha = (hl && !on) || (only && !on && !(only(e.s) && only(e.t))) ? 0.25 : 1;
+      c.setLineDash(e.by === 'similar' && !on ? [4 / v.k, 4 / v.k] : []);
       c.lineWidth = (on ? 2 : 1) * Math.min(3, e.weight || 1) / v.k * Math.max(1, v.k * 0.8);
       c.beginPath(); c.moveTo(e.s.x, e.s.y); c.lineTo(e.t.x, e.t.y); c.stroke();
     }
+    c.setLineDash([]);
     c.globalAlpha = 1;
     const t = performance.now() / 1000;
     for (const n of this.nodes) {
-      const dim = (hl && !hl.has(n.id)) || (match && !match(n));
+      const dim = faded(n);
       c.globalAlpha = dim ? 0.25 : n.superseded ? 0.5 : 1;
       if (recalled.has(n.id)) {
         const pr = n.r + 4 + (Math.sin(t * 3) + 1) * 4;
@@ -293,34 +356,44 @@ const GraphPage = {
         c.fillStyle = C.accent; c.globalAlpha = 0.18; c.fill(); c.globalAlpha = dim ? 0.25 : 1;
       }
       c.beginPath(); c.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-      c.fillStyle = C[n.kind] || C.semantic; c.fill();
-      c.lineWidth = 2 / v.k; c.strokeStyle = C.bg; c.stroke();
+      c.fillStyle = this.groupColor[this.groupOf[n.id]] || C.semantic; c.fill();
+      c.lineWidth = 2 / v.k; c.strokeStyle = this.hubs.has(n) ? C.ink : C.bg; c.stroke();
     }
     c.globalAlpha = 1;
-    // labels last, only where they fit: hovered and matching notes first, then the most linked.
+    // labels last, only where they fit: hovered and matching notes first, then the most linked;
+    // the hubs keep a readable name at any zoom, moved beside or above the dot when the place below is taken.
     // With hundreds of notes, drawing every label turns into an unreadable smear; zoom in to see more.
     const font = getComputedStyle(document.body).fontFamily;
-    const fs = 12 / Math.max(v.k, 0.8);
-    const order = this.nodes.filter(n => v.k > 0.55 || this.hover === n || (match && match(n)))
-      .map(n => [n, (this.hover === n ? 1e6 : 0) + (match && match(n) ? 1e5 : 0) + (this.deg[n.id] || 0) * 10 + n.r])
+    const order = this.nodes.filter(n => v.k > 0.55 || this.hover === n || this.hubs.has(n) || (match && match(n)))
+      .map(n => [n, (this.hover === n ? 1e6 : 0) + (match && match(n) ? 1e5 : 0) + (this.hubs.has(n) ? 1e4 : 0) + (this.deg[n.id] || 0) * 10 + n.r])
       .sort((a, b) => b[1] - a[1]);
     const placed = [];
-    c.textAlign = 'center'; c.textBaseline = 'top';
+    c.textAlign = 'center'; c.textBaseline = 'top'; c.lineJoin = 'round';
     for (const [n] of order) {
       const label = n.title.length > 34 ? n.title.slice(0, 32) + '…' : n.title;
-      c.font = `${this.hover === n ? 600 : 500} ${fs}px ${font}`;
-      const w = c.measureText(label).width, y = n.y + n.r + 4 / v.k;
-      const box = [n.x - w / 2 - 3 / v.k, y - 2 / v.k, n.x + w / 2 + 3 / v.k, y + fs + 2 / v.k];
+      const must = this.hover === n, hub = this.hubs.has(n);
+      const fs = 12 / (must || hub ? v.k : Math.max(v.k, 0.8));
+      c.font = `${must || hub ? 600 : 500} ${fs}px ${font}`;
+      const w = c.measureText(label).width, gap = 4 / v.k;
+      const at = (x, y) => [x - w / 2 - 3 / v.k, y - 2 / v.k, x + w / 2 + 3 / v.k, y + fs + 2 / v.k, x, y];
+      const free = b => !placed.some(p => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]);
+      const spots = [at(n.x, n.y + n.r + gap)];
+      if (hub) {
+        const side = n.r + gap * 1.5 + w / 2;
+        spots.push(at(n.x, n.y - n.r - gap - fs), at(n.x + side, n.y - fs / 2), at(n.x - side, n.y - fs / 2));
+        for (let i = 1; i < 14; i++) spots.push(at(n.x, n.y + n.r + gap + i * (fs + gap)), at(n.x, n.y - n.r - gap - fs - i * (fs + gap)));
+      }
+      const box = spots.find(free) || (must || hub ? spots[0] : null);
+      if (!box) continue;
       const sx0 = box[0] * v.k + v.x, sx1 = box[2] * v.k + v.x, sy0 = box[1] * v.k + v.y, sy1 = box[3] * v.k + v.y;
       if (sx1 < 0 || sx0 > this.w || sy1 < 0 || sy0 > this.h) continue;            // off screen
-      const must = this.hover === n;
-      if (!must && placed.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
       placed.push(box);
       if (placed.length > 220 && !must) break;
-      const dim = (hl && !hl.has(n.id)) || (match && !match(n));
+      const dim = faded(n);
       c.fillStyle = dim ? C.muted : C.ink;
       c.globalAlpha = dim ? 0.5 : 1;
-      c.fillText(label, n.x, y);
+      c.lineWidth = 3 / v.k; c.strokeStyle = C.bg; c.strokeText(label, box[4], box[5]);      // readable over the lines
+      c.fillText(label, box[4], box[5]);
     }
     c.restore();
   },

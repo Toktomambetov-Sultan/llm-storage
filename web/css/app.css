@@ -17,7 +17,7 @@
   --work: #23873f; --work-bg: #e6f5ea;
   --bad: #cd2b31; --bad-bg: #fdecec;
   --epi: #b7650b; --epi-bg: #fdf1e1; --sem: #5b5bd6; --sem-bg: #efeffd; --pro: #0f7f78; --pro-bg: #e2f4f2;
-  --series-1: #257de0; --series-2: #f47230;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17;
   --code: #f6f6f8;
   --shadow: 0 1px 2px rgba(16,16,24,.05), 0 4px 16px rgba(16,16,24,.06);
   --shadow-lg: 0 8px 40px rgba(16,16,24,.16);
@@ -36,7 +36,7 @@
   --work: #5cc277; --work-bg: #13301c;
   --bad: #ff7b7f; --bad-bg: #3a1618;
   --epi: #f0a64a; --epi-bg: #33230f; --sem: #8b8cf8; --sem-bg: #23234a; --pro: #4fc7bd; --pro-bg: #10302d;
-  --series-1: #338ced; --series-2: #e76624;
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23;
   --code: #1a1a1f;
   --shadow: 0 1px 2px rgba(0,0,0,.4), 0 6px 20px rgba(0,0,0,.35);
   --shadow-lg: 0 10px 40px rgba(0,0,0,.6);
@@ -357,6 +357,14 @@ main#page { overflow: hidden; display: flex; flex-direction: column; min-height:
 .graph-ui > * { pointer-events: auto; }
 .graph-card { background: var(--panel); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--shadow); padding: 10px 12px; }
 .graph-card h1 { font-size: 16px; }
+.graph-head .row { flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+#gsource { max-width: 230px; }
+.graph-head select { padding: 3px 8px; font-size: 12px; width: auto; }
+.graph-head .legend { margin-top: 9px; gap: 6px 12px; }
+.graph-head .legend button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; box-shadow: none; padding: 1px 2px; font: inherit; color: var(--ink-2); cursor: pointer; }
+.graph-head .legend button:hover { color: var(--ink); text-decoration: underline; }
+.graph-head .legend button[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.graph-head .legend button.off { opacity: .5; }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--ink-2); flex-wrap: wrap; row-gap: 4px; align-items: center; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
