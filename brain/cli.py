@@ -190,7 +190,11 @@ def repo_cmd(a) -> None:
         from .repos import render
         print(render(call("POST", "/api/repos/search", {"query": what, "repo": a.repo, "kind": a.kind, "k": a.k})["hits"], 600) or "Nothing found.")
     elif a.action == "read":
-        print(call("GET", "/api/repos/read?" + urlencode({"ref": what, "repo": a.repo, "limit": 200000}))["text"])
+        from .repos import render_related
+        r = call("GET", "/api/repos/read?" + urlencode({"ref": what, "repo": a.repo, "limit": 200000}))
+        if links := render_related(r.get("related")):
+            print(links, file=sys.stderr)                  # not part of the file: `brain repo read x > x` stays clean
+        print(r["text"])
 
 
 def main(argv: list[str] | None = None) -> None:

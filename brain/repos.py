@@ -257,10 +257,41 @@ CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY, repo TEXT, kind TEXT, re
   date TEXT, state TEXT, hash TEXT, model TEXT, text TEXT, UNIQUE(repo, kind, ref));
 CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, doc INTEGER, a INTEGER, b INTEGER, text TEXT, vec BLOB);
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc);
+CREATE TABLE IF NOT EXISTS links(doc INTEGER, repo TEXT, how TEXT, ref TEXT);
+CREATE INDEX IF NOT EXISTS links_doc ON links(doc);
+CREATE INDEX IF NOT EXISTS links_ref ON links(repo, how, ref);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(head, text, tokenize='porter unicode61');
 """
+LINKS = 1                          # raise it when links_of changes: they are taken from the stored text again, nothing is re-read
 CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 REF = re.compile(r"(?i)(?:\b(pr|pull request|pull|issue)s?\s*#?|#)(\d{1,6})\b")
+
+
+CLOSES = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,6})\b")
+MENTION = re.compile(r"(?<![\w&/#])#(\d{1,6})\b")
+CHANGED = re.compile(r"^(.+) \(\+(?:\d+|-) -(?:\d+|-)\)$")
+
+
+def links_of(kind: str, ref: str, text: str) -> set[tuple[str, str]]:
+    """{(how, ref)}: what a pull request, issue, commit or branch says it is about. "touches" a file by its
+    path, "closes" an issue, "mentions" a number. Read from the text item_text and the syncs write."""
+    if kind not in ("pr", "issue", "commit", "branch"):
+        return set()
+    out = set()
+    said, _, files = text.rpartition("\nFiles changed since it left " if kind == "branch" else "\nFiles changed:\n")
+    if not said:                                           # it changes no files: rpartition leaves everything in the last part
+        said, files = text, ""
+    if kind != "issue":
+        out |= {("touches", m.group(1)) for x in files.splitlines() if (m := CHANGED.match(x))}
+    if kind == "branch":                                   # its text only repeats what its commits and pull request say
+        return out
+    if kind == "pr":
+        line = re.search(r"^Closes: (.+)$", said.split("\n\n", 1)[0], re.M)
+        out |= {("closes", n) for n in re.findall(r"(?:^|; )#(\d+) ", line.group(1))} if line else set()
+    elif kind == "commit":
+        out |= {("closes", n) for n in CLOSES.findall(said)}
+    closed = {n for how, n in out if how == "closes"}
+    return out | {("mentions", n) for n in MENTION.findall(said) if n not in closed and not (kind != "commit" and n == ref)}
 
 
 class RepoIndex:
@@ -275,6 +306,7 @@ class RepoIndex:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
+        self._relink()
         self._cache = None                    # (embedder, chunk ids, doc ids, matrix)
         self._stale, self._loaded = True, 0.0
         self.job: dict | None = None
@@ -288,6 +320,24 @@ class RepoIndex:
     def close(self) -> None:
         with self.lock:
             self.db.close()
+
+    def _relink(self) -> None:
+        """Links of an index that was made before there were any, or by an older links_of."""
+        if self.db.execute("PRAGMA user_version").fetchone()[0] == LINKS:
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("DELETE FROM links")
+            for r in self.db.execute("SELECT id, repo, kind, ref, text FROM docs WHERE kind IN ('pr','issue','commit','branch')").fetchall():
+                self._link(r["id"], r["repo"], r["kind"], r["ref"], r["text"])
+            self.db.execute(f"PRAGMA user_version={LINKS}")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def _link(self, doc: int, repo: str, kind: str, ref: str, text: str) -> None:
+        self.db.executemany("INSERT INTO links VALUES(?,?,?,?)", [(doc, repo, how, to) for how, to in links_of(kind, ref, text)])
 
     # ---- what is indexed ----
     def list(self) -> list[dict]:
@@ -631,6 +681,7 @@ class RepoIndex:
                     self._forget_doc(old[0]["id"])
                 doc = self.db.execute("INSERT INTO docs(repo,kind,ref,title,url,date,state,hash,model,text) VALUES(?,?,?,?,?,?,?,?,?,?)",
                                       (repo, kind, ref, title, url, date, state, h, self.embedder.name, text)).lastrowid
+                self._link(doc, repo, kind, ref, text)
                 for (a, b, t), v in zip(cs, vecs):
                     cid = self.db.execute("INSERT INTO chunks(doc,a,b,text,vec) VALUES(?,?,?,?,?)",
                                           (doc, a, b, t, np.asarray(v, dtype=np.float32).tobytes())).lastrowid
@@ -656,6 +707,7 @@ class RepoIndex:
     def _forget_doc(self, doc: int) -> None:
         self.db.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE doc=?)", (doc,))
         self.db.execute("DELETE FROM chunks WHERE doc=?", (doc,))
+        self.db.execute("DELETE FROM links WHERE doc=?", (doc,))
         self.db.execute("DELETE FROM docs WHERE id=?", (doc,))
 
     def _drop(self, repo: str, kind: str, ref: str) -> None:
@@ -671,6 +723,7 @@ class RepoIndex:
             self.db.execute("BEGIN")
             self.db.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT c.id FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.repo=?)", (repo,))
             self.db.execute("DELETE FROM chunks WHERE doc IN (SELECT id FROM docs WHERE repo=?)", (repo,))
+            self.db.execute("DELETE FROM links WHERE repo=?", (repo,))
             self.db.execute("DELETE FROM docs WHERE repo=?", (repo,))
             self.db.execute("DELETE FROM repos WHERE name=?", (repo,))
             self.db.execute("COMMIT")
@@ -759,7 +812,7 @@ class RepoIndex:
             url = d["url"] + (f"#L{r['a']}-L{r['b']}" if d["kind"] in ("code", "branch-code") else "")
             out.append({"repo": d["repo"], "kind": d["kind"], "ref": d["ref"], "title": d["title"], "url": url, "date": d["date"],
                         "state": d["state"], "lines": [r["a"], r["b"]], "text": r["text"], "score": round(min(score[c], 1), 3),
-                        "named": rank[c] >= 1, "similarity": round(sim.get(c, 0.0), 3),
+                        "related": self.related(d["repo"], d["kind"], d["ref"], 5), "named": rank[c] >= 1, "similarity": round(sim.get(c, 0.0), 3),
                         "relevance": None if relevance[c] is None else round(relevance[c], 3)})
             if len(out) >= k:
                 break
@@ -771,6 +824,30 @@ class RepoIndex:
         about = any(r["name"].split("/")[1].lower() in query.lower() for r in self.q("SELECT name FROM repos"))
         good = [h for h in hits if h["named"] or (h["relevance"] or 0) >= 0.3 or h["similarity"] >= (0.45 if about else 0.55)]
         return good[:k]
+
+    # ---- what belongs together ----
+    def related(self, repo: str, kind: str, ref: str, k: int = 8) -> dict:
+        """Exact links, no guessing: for a file the pull requests, commits and branches that changed it; for a
+        pull request or issue what closes or mentions it. {relation: {"total": n, "items": newest first}}"""
+        path = ref.rsplit("@", 1)[0] if kind == "branch-code" else ref
+        asks = {"code": [("changed by", "touches", ("pr", "commit", "branch"))], "issue": [("closed by", "closes", ("pr", "commit")), ("mentioned in", "mentions", ("pr", "issue", "commit"))],
+                "pr": [("mentioned in", "mentions", ("pr", "issue", "commit"))]}
+        out = {}
+        for name, how, kinds in asks.get("code" if kind == "branch-code" else kind, []):
+            for from_kind in kinds:
+                rows = self.q("SELECT d.kind, d.ref, d.title, d.url, d.date, d.state FROM links l JOIN docs d ON d.id=l.doc "
+                              "WHERE l.repo=? AND l.how=? AND l.ref=? AND d.kind=? ORDER BY d.date DESC", repo, how, path, from_kind)
+                if from_kind == "commit" and kind in ("pr", "issue"):       # a merge or squash commit only repeats its pull request's number
+                    rows = [r for r in rows if not re.search(rf"\(#{re.escape(ref)}\)$|^Merge pull request #{re.escape(ref)}\b", r["title"])]
+                if rows:
+                    label = {"pr": "pull requests", "issue": "issues", "commit": "commits", "branch": "branches"}[from_kind]
+                    out[f"{name} {label}"] = {"total": len(rows), "items": [dict(r) for r in rows[:k]]}
+        if kind == "pr":
+            r = self.q("SELECT i.kind, i.ref, i.title, i.url, i.date, i.state FROM docs p JOIN links l ON l.doc=p.id JOIN docs i ON i.repo=p.repo "
+                       "AND i.kind='issue' AND i.ref=l.ref WHERE p.repo=? AND p.kind='pr' AND p.ref=? AND l.how='closes'", repo, ref)
+            if r:
+                out["closes issues"] = {"total": len(r), "items": [dict(x) for x in r[:k]]}
+        return out
 
     # ---- reading one thing in full ----
     def read(self, ref: str, repo: str = "", offset: int = 0, limit: int = 30_000) -> dict:
@@ -795,7 +872,7 @@ class RepoIndex:
                                       self._diff(name, self._base(name, main, refs[key][0]), refs[key][0]), offset, limit)
                 continue
             if not want and "@" in ref and (d := self._file_at(name, ref)):
-                return self._page(d, d.pop("text"), offset, limit)
+                return self._page({**d, "related": self.related(name, "code", d["ref"], 30)}, d.pop("text"), offset, limit)
             kinds = {"pr": ["pr"], "pull": ["pr"], "": ["code", "pr", "issue", "branch", "commit", "release", "wiki"]}.get(want, [want])
             for kind in kinds:
                 k = key[:12] if kind == "commit" else (key if want else ref.lstrip("#"))
@@ -805,7 +882,8 @@ class RepoIndex:
                     r = r if len(r) == 1 else []
                 if r:
                     d = r[0]
-                    return self._page({x: d[x] for x in ("repo", "kind", "ref", "title", "url", "date", "state")}, d["text"], offset, limit)
+                    return self._page({**{x: d[x] for x in ("repo", "kind", "ref", "title", "url", "date", "state")},
+                                       "related": self.related(name, kind, d["ref"], 30)}, d["text"], offset, limit)
         raise ValueError(f"Nothing called “{ref}” there.")
 
     def _file_at(self, repo: str, ref: str) -> dict | None:
@@ -874,6 +952,17 @@ class RepoIndex:
                 t.cancel()
 
 
+def render_related(rel: dict | None) -> str:
+    """One line per relation: "Changed by pull requests (12): #200 Sort invoices (merged, 2026-11-02); ..."."""
+    out = []
+    for name, r in (rel or {}).items():
+        items = "; ".join(f"{'#' if x['kind'] in ('pr', 'issue') else ''}{x['ref']}{'' if x['kind'] == 'branch' else ' ' + x['title'][:90]}"
+                          f" ({', '.join(y for y in (x['state'], (x['date'] or '')[:10]) if y)})" for x in r["items"])
+        more = f"; and {r['total'] - len(r['items'])} more" if r["total"] > len(r["items"]) else ""
+        out.append(f"{name[0].upper()}{name[1:]} ({r['total']}): {items}{more}")
+    return "\n".join(out)
+
+
 def render(hits: list[dict], clip: int = 1400) -> str:
     """Search hits as plain text for a model."""
     out = []
@@ -882,5 +971,6 @@ def render(hits: list[dict], clip: int = 1400) -> str:
                 "branch-code": f"{h['title']}:{h['lines'][0]}-{h['lines'][1]} NOT ON THE DEFAULT BRANCH", "branch": f"Branch {h['ref']}",
                 "issue": f"Issue #{h['ref']} {h['title']}", "commit": f"Commit {h['ref']} {h['title']}"}.get(h["kind"], f"{h['kind']} {h['ref']}")
         extra = ", ".join(x for x in (h["state"], (h["date"] or "")[:10]) if x)
-        out.append(f"## {name}{f' ({extra})' if extra else ''} [{h['repo']}]\n{h['url']}\n{h['text'][:clip]}")
+        out.append(f"## {name}{f' ({extra})' if extra else ''} [{h['repo']}]\n{h['url']}\n{h['text'][:clip]}"
+                   + (f"\n{rel}" if (rel := render_related(h.get("related"))) else ""))
     return "\n\n".join(out)

@@ -93,7 +93,8 @@ def forget(note_id: str, reason: str) -> str:
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def search_repo(query: str, repo: str = "", kind: str = "", k: int = 6) -> str:
     """Search the user's indexed GitHub repositories: code on every branch, pull requests with
-    their reviews and comments, issues, commits and releases. Code marked NOT ON THE DEFAULT BRANCH is
+    their reviews and comments, issues, commits and releases. Results also list exact links: which pull requests,
+    commits and branches changed a file, what closes or mentions an issue. Code marked NOT ON THE DEFAULT BRANCH is
     unmerged or was dropped: say so when you use it. repo: owner/name or name (empty: all).
     kind, comma separated (empty: all): code (the default branch), branch-code (only what other branches
     and pull requests have), branch (overviews: commits and changed files), pr, issue, commit, release, wiki."""
@@ -108,14 +109,17 @@ def search_repo(query: str, repo: str = "", kind: str = "", k: int = 6) -> str:
 def read_repo(ref: str, repo: str = "", offset: int = 0) -> str:
     """One thing from an indexed repository in full: a file path (on the default branch), "path@branch" or
     "path@pr/200" for a file elsewhere, "branch x", "PR 200", "issue 12", "commit <sha>",
-    "release <tag>", "diff 200" or "diff x" for what a pull request or a branch changes. Long texts come in parts: pass the
+    "release <tag>", "diff 200" or "diff x" for what a pull request or a branch changes. A file starts with
+    the pull requests, commits and branches that changed it, an issue with what closes or mentions it. Long texts come in parts: pass the
     offset given at the end to read on."""
     from urllib.parse import urlencode
     r = _safe(call, "GET", "/api/repos/read?" + urlencode({"ref": ref, "repo": repo, "offset": max(0, offset)}))
     if "error" in r:
         return r["error"]
     more = f"\n\n[{r['size'] - r['next']} more characters: read on with offset={r['next']}]" if r.get("next") else ""
-    return f"{r['kind']} {r['ref']} {r['title']} [{r['repo']}]\n{r['url']}\n\n{r['text']}{more}"
+    from .repos import render_related
+    links = render_related(r.get("related")) if not offset else ""
+    return f"{r['kind']} {r['ref']} {r['title']} [{r['repo']}]\n{r['url']}\n{links}\n\n{r['text']}{more}"
 
 
 def main() -> None:

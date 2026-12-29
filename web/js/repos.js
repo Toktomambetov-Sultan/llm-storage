@@ -8,7 +8,8 @@ function repoHitHTML(h, i = 0) {
   return `<a class="rcard rhit" href="${esc(h.url)}" target="_blank" rel="noopener" style="animation-delay:${i * 40}ms">
     <span class="rc-top"><span class="kind">${label}</span><b>${esc(name)}</b></span>
     <span class="rc-txt${h.kind.endsWith('code') ? ' mono' : ''}">${esc(h.text)}</span>
-    <span class="rc-meta">${[h.repo.split('/')[1], h.state, h.date ? App.when(h.date) : ''].filter(Boolean).map(esc).join(' · ')}</span></a>`;
+    <span class="rc-meta">${[h.repo.split('/')[1], h.state, h.date ? App.when(h.date) : ''].filter(Boolean).map(esc).join(' · ')}</span>
+    ${Object.entries(h.related || {}).map(([name, r]) => `<span class="rc-meta">${esc(name[0].toUpperCase() + name.slice(1))}: ${r.items.slice(0, 3).map(x => esc(x.kind === 'pr' || x.kind === 'issue' ? `#${x.ref} ${x.title}` : x.kind === 'branch' ? x.ref : x.title)).join('; ')}${r.total > 3 ? `; and ${App.num(r.total - Math.min(3, r.items.length))} more` : ''}</span>`).join('')}</a>`;
 }
 
 const RepoCard = {
