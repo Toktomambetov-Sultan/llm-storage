@@ -20,7 +20,10 @@ INSTRUCTIONS = """Brain is the user's long-term memory, built from their past co
 Use `recall` before work that may depend on earlier decisions, preferences, fixes or project facts.
 Use `remember` when you learn something durable worth knowing in a later session: a decision, a
 preference, how a problem was fixed, where something lives. One fact per call, in plain words,
-with dates for things that may change. Never save secrets, keys or passwords."""
+with dates for things that may change. Never save secrets, keys or passwords.
+Brain also indexes GitHub repositories the user added. Use `search_repo` for why something was built,
+earlier decisions in pull requests and issues, or code in a repository that isn't checked out here,
+and `read_repo` to open one result in full."""
 
 server = MCPServer(name="brain", title="Brain memory", instructions=INSTRUCTIONS)
 
@@ -85,6 +88,34 @@ def forget(note_id: str, reason: str) -> str:
     if "error" in r:
         return r["error"]
     return f"Forgot {note_id} ({reason.strip()[:200]})."
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def search_repo(query: str, repo: str = "", kind: str = "", k: int = 6) -> str:
+    """Search the user's indexed GitHub repositories: code on every branch, pull requests with
+    their reviews and comments, issues, commits and releases. Code marked NOT ON THE DEFAULT BRANCH is
+    unmerged or was dropped: say so when you use it. repo: owner/name or name (empty: all).
+    kind, comma separated (empty: all): code (the default branch), branch-code (only what other branches
+    and pull requests have), branch (overviews: commits and changed files), pr, issue, commit, release, wiki."""
+    from .repos import render
+    r = _safe(call, "POST", "/api/repos/search", {"query": query, "repo": repo, "kind": kind, "k": max(1, min(k, 15))})
+    if "error" in r:
+        return r["error"]
+    return render(r["hits"]) or "Nothing found in the indexed repositories."
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def read_repo(ref: str, repo: str = "", offset: int = 0) -> str:
+    """One thing from an indexed repository in full: a file path (on the default branch), "path@branch" or
+    "path@pr/200" for a file elsewhere, "branch x", "PR 200", "issue 12", "commit <sha>",
+    "release <tag>", "diff 200" or "diff x" for what a pull request or a branch changes. Long texts come in parts: pass the
+    offset given at the end to read on."""
+    from urllib.parse import urlencode
+    r = _safe(call, "GET", "/api/repos/read?" + urlencode({"ref": ref, "repo": repo, "offset": max(0, offset)}))
+    if "error" in r:
+        return r["error"]
+    more = f"\n\n[{r['size'] - r['next']} more characters: read on with offset={r['next']}]" if r.get("next") else ""
+    return f"{r['kind']} {r['ref']} {r['title']} [{r['repo']}]\n{r['url']}\n\n{r['text']}{more}"
 
 
 def main() -> None:

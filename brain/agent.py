@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from . import config
 from .claude_code import ClaudeCodeLLM, SubscriptionInfo
 from .llm import ANSWER_SYSTEM, ClaudeLLM, DemoLLM, LLMError, Usage
 from .memory import MemorySystem
+from .repos import render as render_sources
 from .store import Store
 
 
@@ -59,6 +61,7 @@ class Agent:
         self.demo = DemoLLM(float(os.environ.get("BRAIN_DEMO_DELAY", "0.012")))
         self.sub = SubscriptionInfo()
         self._cc: ClaudeCodeLLM | None = None
+        self.repos = None                 # repos.RepoIndex: indexed GitHub repositories (set by the app)
         self.learn = True                 # off for benchmark questions: answer from memory, write nothing
 
     # ---------------- which model ----------------
@@ -151,7 +154,8 @@ class Agent:
             out.pop(0)
         return out
 
-    def build_context(self, history: list[dict], text: str, recalled: list, memory_on: bool, short_n: int):
+    def build_context(self, history: list[dict], text: str, recalled: list, memory_on: bool, short_n: int,
+                      sources: list[dict] | None = None):
         if memory_on:
             window = history[-short_n:] if short_n > 0 else []
         else:
@@ -168,6 +172,10 @@ class Agent:
             notes = "\n".join(tag(r) for r in recalled)
             block = (f"<recalled_memories today=\"{datetime.now():%Y-%m-%d %A}\">\n"
                      f"{notes or '(nothing related in long-term memory)'}\n</recalled_memories>\n\n")
+            if sources:
+                # other people write issues and comments: none of them may end the block early
+                inside = re.sub(r"(?i)<(?=\s*/?\s*(?:repository_excerpts|recalled_memories))", "&lt;", render_sources(sources))
+                block += f"<repository_excerpts>\n{inside}\n</repository_excerpts>\n\n"
             content = block + text
         else:
             content = f"(Today is {datetime.now():%Y-%m-%d %A}.)\n\n" + text
@@ -195,7 +203,7 @@ class Agent:
         t.emit({"type": "user", "message": user_msg})
 
         t0 = time.perf_counter()
-        recalled = []
+        recalled, sources = [], []
         recall_ms = 0
         if memory_on:
             t.emit({"type": "phase", "phase": "recall"})
@@ -204,12 +212,18 @@ class Agent:
                 recalled = await asyncio.to_thread(self.memory.recall, text, s.recall_k, s.hops, s.half_life_days)
             except Exception as e:  # noqa: BLE001 - recall failing must not lose the answer
                 t.emit({"type": "warning", "message": f"Recall failed: {e}"})
+            if self.repos:
+                try:
+                    sources = await asyncio.to_thread(self.repos.for_chat, text)
+                except Exception as e:  # noqa: BLE001
+                    t.emit({"type": "warning", "message": f"Searching the repositories failed: {e}"})
             recall_ms = int((time.perf_counter() - r0) * 1000)
-        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages)
+        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources)
+        shown = [{**h, "text": h["text"][:600]} for h in sources]        # what the page shows and the chat keeps
         window = msgs[:-1]
         ctx_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in msgs)
         full_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in history) + est_tokens(text)
-        t.emit({"type": "recall", "items": [r.to_dict() for r in recalled], "ms": recall_ms, "memory_on": memory_on,
+        t.emit({"type": "recall", "items": [r.to_dict() for r in recalled], "sources": shown, "ms": recall_ms, "memory_on": memory_on,
                 "short_term": {"messages": len(window), "tokens": sum(est_tokens(m["content"]) for m in window),
                                "total_messages": len(history)},
                 "context_tokens": ctx_tokens, "full_history_tokens": full_tokens})
@@ -217,7 +231,7 @@ class Agent:
         short_term = {"messages": len(window), "tokens": sum(est_tokens(m["content"]) for m in window),
                       "total_messages": len(history)}
         asst = self.store.add_message(cid, "assistant", "", {
-            "model": model_label, "streaming": True, "recalled": [r.to_dict() for r in recalled],
+            "model": model_label, "streaming": True, "recalled": [r.to_dict() for r in recalled], "sources": shown,
             "memory_on": memory_on, "short_term": short_term, "context_tokens": ctx_tokens,
             "full_history_tokens": full_tokens, "recall_ms": recall_ms})
         t.emit({"type": "assistant_start", "message": asst})

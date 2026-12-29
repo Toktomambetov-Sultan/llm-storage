@@ -583,3 +583,17 @@ button.danger.is-busy:not(.icon-btn):not([data-busy="icon"])::after { border-col
 .card .mono { overflow-wrap: anywhere; }
 .bench-bg { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
 .bench-note.accent, .chip.accent.bench-note { white-space: normal; }
+
+/* GitHub repositories (Import page) and their hits (chat inspector) */
+.rp-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.rp-form[hidden] { display: none; }
+.rp-form input { flex: 1 1 240px; min-width: 0; }
+.rp-form select { width: auto; }
+.rp-list { display: flex; flex-direction: column; gap: 10px; }
+.rp-list:not(:empty) { margin-bottom: 12px; }
+.rp-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.rp-top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.rp-top .grow { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
+.rp-row .bench-prog { margin: 0; }
+a.rhit { text-decoration: none; }
+.rhit .rc-txt.mono { white-space: pre-wrap; font-size: 11.5px; }

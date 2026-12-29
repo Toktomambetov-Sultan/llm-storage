@@ -26,6 +26,7 @@ from .bridge import Bridge
 from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
+from .repos import RepoIndex, parse_name
 from .sleep import AutoSleep
 from .store import Store
 
@@ -56,6 +57,8 @@ def init_state(load_model: bool = True) -> None:
     S.evals = Evals(S.embedder, S.agent.llm)
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
+    S.repos = RepoIndex(S.embedder, lambda: S.memory.reranker)
+    S.agent.repos = S.repos
     S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
@@ -68,9 +71,11 @@ async def lifespan(app: FastAPI):
         init_state(load_model=os.environ.get("BRAIN_NO_MODEL") != "1")
     S.bridge.start()
     S.sleep.start()
+    S.repos.start_loop()
     yield
     S.bridge.stop()
     S.sleep.stop()
+    S.repos.stop()
     for cid in list(S.agent.turns):
         S.agent.stop(cid)
     S.evals.stop()
@@ -614,6 +619,69 @@ async def agent_learn_run():
 async def agent_trouble_sync():
     """Read the approved troubleshooting cases into notes now (the loop does it every 10 minutes)."""
     return await asyncio.to_thread(S.bridge.sync_trouble)
+
+
+# ---------------- GitHub repositories ----------------
+class RepoIn(BaseModel):
+    repo: str = ""                     # a GitHub link or owner/name; empty on sync: every repository
+
+
+class RepoSearchIn(BaseModel):
+    query: str
+    repo: str = ""
+    kind: str = ""                     # code, branch-code, branch, pr, issue, commit, release, wiki (comma separated); empty: all
+    k: int = 8
+
+
+@app.get("/api/repos")
+def list_repos():
+    return {"repos": S.repos.list(), "running": S.repos.running(), "job": S.repos.job}
+
+
+@app.post("/api/repos")
+async def add_repo(body: RepoIn):
+    """Start reading a repository (or read what changed in one that is here)."""
+    try:
+        name = parse_name(body.repo)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if S.repos.running():
+        raise HTTPException(409, "A repository is being read already. Wait for it to finish.")
+    return {"job": S.repos.start([name])}
+
+
+@app.post("/api/repos/sync")
+async def sync_repos():
+    if S.repos.running():
+        raise HTTPException(409, "A repository is being read already. Wait for it to finish.")
+    names = [r["name"] for r in S.repos.list()]
+    if not names:
+        raise HTTPException(400, "No repositories yet.")
+    return {"job": S.repos.start(names)}
+
+
+@app.post("/api/repos/search")
+def search_repos(body: RepoSearchIn):
+    t0 = time.perf_counter()
+    hits = S.repos.search(body.query, body.repo, body.kind, max(1, min(body.k, 20)))
+    return {"hits": hits, "ms": int((time.perf_counter() - t0) * 1000)}
+
+
+@app.get("/api/repos/read")
+def read_repo(ref: str, repo: str = "", offset: int = 0, limit: int = 30_000):
+    try:
+        return S.repos.read(ref, repo, offset, limit)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.delete("/api/repos/{owner}/{name}")
+def remove_repo(owner: str, name: str):
+    if S.repos.running():
+        raise HTTPException(409, "A repository is being read. Wait for it to finish.")
+    if not S.repos.remove(f"{owner}/{name}"):
+        raise HTTPException(404, "That repository is not here.")
+    return {"ok": True}
 
 
 @app.get("/api/evals")

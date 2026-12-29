@@ -141,6 +141,36 @@ and resume it. If a usage limit is hit, the import pauses and nothing is lost. I
 only reads what was said since. *Forget imported* deletes exactly the notes the importer created.
 Erasing all memory resets the import state too.
 
+## GitHub repositories
+
+**Import → GitHub repositories**, or:
+
+```sh
+brain repo add https://github.com/owner/name     # private ones too: it reads with your gh login
+brain repo search "why are files stored in one table?" --kind pr,issue
+brain repo read "PR 200" | "issue 12" | "diff 200" | path/to/file.py
+brain repo read "branch fix/x" | "diff fix/x" | path/to/file.py@fix/x
+brain repo list | sync | remove owner/name
+```
+
+Brain reads the code on every branch, every pull request (description, comments, reviews, review
+threads, changed files), every issue, commit and release, and the wiki if there is one. They are kept
+as they are, in an index beside the notes (`data/repos`), not as notes: thousands of files would bury
+what you told Brain. Nothing is sent to a model to build it; embedding and re-ranking run locally.
+What changed is read again every 6 hours. Brain only ever reads from GitHub.
+
+- **Chat**: when a question is about a repository, the best excerpts go to the answer model with their
+  links, and the memory inspector lists them. "PR 200" or "#200" in a message brings that one.
+- **Claude Code**: the MCP tools `search_repo` and `read_repo`. The hook does not add repository text
+  to prompts by itself.
+- **Left out**: files that hold secrets by name (env files, keys, credentials), lock files, binaries and
+  files over 400 KB. Values that look like keys, tokens or passwords are removed from the rest.
+
+Branches are mostly copies of each other, so each distinct piece of code is kept once: everything on the
+default branch, then, from the newest branch to the oldest, only pieces with a line that is not there yet.
+The heads of pull requests are read too, so work from deleted branches is there. Results say which branch
+or pull request they are from, and every branch has an overview with its commits and changed files.
+
 ## Memory for every Claude Code session
 
 Brain can serve as long-term memory for all your Claude Code sessions: the terminal, VS Code,
@@ -188,7 +218,8 @@ All of these go through the HTTP API (`BRAIN_URL`, default http://127.0.0.1:4800
 
 `brain mcp install` registers Brain as an MCP server for Claude Code (user scope), so a session can
 call it on purpose instead of only getting what the hook adds: `recall`, `remember` (saved for the
-project the session works in, and listed for review), `get_note` and `forget`.
+project the session works in, and listed for review), `get_note`, `forget`, and `search_repo` and
+`read_repo` for GitHub repositories.
 `brain mcp uninstall` removes it; `brain mcp` runs the server on stdio.
 
 ### Troubleshooting cases
@@ -207,7 +238,7 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             bridge (recall and learning for other agents), cli (the brain command),
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
             rerank (local cross-encoder), sleep (deep and automatic sleep), trouble (troubleshooting
-            cases), benchmarks (LongMemEval and own-history suites), retrieval_eval
+            cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI
 e2e/        Playwright: edge.js (app edge cases), import.js (Import page), how-shots.js

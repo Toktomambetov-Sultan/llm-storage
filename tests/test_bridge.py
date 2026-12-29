@@ -253,7 +253,7 @@ def test_mcp_server_recall_remember_get_forget(live, tmp_path):
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 names = {t.name for t in (await s.list_tools()).tools}
-                assert names == {"recall", "remember", "get_note", "forget"}
+                assert names == {"recall", "remember", "get_note", "forget", "search_repo", "read_repo"}
                 got = text(await s.call_tool("recall", {"query": "How does the shop deploy? Django Helm"}))
                 assert "shop" in got and "[n-" in got, got
                 saved = text(await s.call_tool("remember", {"fact": "The shop's staging database moved to db-2 on 2026-12-20."}))

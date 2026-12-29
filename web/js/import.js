@@ -12,15 +12,17 @@ const ImportPage = {
     this.known = this.known || new Set();
     el.insertAdjacentHTML('beforeend', `<div class="page-scroll"><div class="page-in">
       <div class="page-head">
-        <div class="grow"><h1>Import past conversations</h1><p>Turn what you've told Claude before into memories. Only what was said is read: your messages and Claude's replies, not tool output or file contents. Anything that looks like a password, key or token is removed before a model sees it.</p></div>
+        <div class="grow"><h1>Import</h1><p>Turn what you've told Claude before into memories, and add your GitHub repositories. From conversations, only what was said is read: your messages and Claude's replies, not tool output or file contents. Anything that looks like a password, key or token is removed before a model sees it.</p></div>
         <div class="row"><button id="im-refresh" data-busy="icon">${icon('refresh')} Refresh</button></div>
       </div>
+      <div id="im-repos">${App.skeleton('rows', 1)}</div>
       <div id="im">${App.skeleton('rows', 3)}</div>
     </div></div>`);
-    $('#im-refresh').onclick = () => App.busy($('#im-refresh'), () => this.refresh());
+    $('#im-refresh').onclick = () => App.busy($('#im-refresh'), () => Promise.all([this.refresh(), RepoCard.refresh()]));
+    RepoCard.mount($('#im-repos'));
     this.refresh();
   },
-  unmount() { clearTimeout(this._t); this._t = null; this.el = null; },
+  unmount() { RepoCard.unmount(); clearTimeout(this._t); this._t = null; this.el = null; },
   update() { this.refresh(); },
 
   async refresh(quiet = false) {

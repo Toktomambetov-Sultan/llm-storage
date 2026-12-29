@@ -13,6 +13,12 @@
   brain mcp [install|uninstall]        run the MCP server (stdio), or register it with Claude Code
                                        for every project (claude mcp add --scope user)
 
+  brain repo add URL | list | sync | remove OWNER/NAME
+                                       GitHub repositories as knowledge: code, PRs, issues, commits
+  brain repo search "question" [--kind code,branch-code,branch,pr,issue,commit,release] [-k N]
+  brain repo read REF                  a file path, "path@branch", "PR 200", "issue 12", "branch x",
+                                       "diff 200", "diff branch"
+
 Every command but `serve` and `hook` talks to the running app at $BRAIN_URL (default
 http://127.0.0.1:4800), so the memory has one owner and nothing reads its files behind its back.
 """
@@ -152,6 +158,41 @@ def mcp_register(action: str) -> str:
 
 
 # ---- commands ----
+def repo_cmd(a) -> None:
+    import time
+    from urllib.parse import quote, urlencode
+    what = " ".join(a.what)
+    if a.action in ("add", "remove", "search", "read") and not what:
+        raise SystemExit(f"brain: `brain repo {a.action}` needs an argument")
+    if a.action in ("add", "sync"):
+        call("POST", "/api/repos" if what else "/api/repos/sync", {"repo": what} if what else None)
+        last = ""
+        while True:
+            r = call("GET", "/api/repos")
+            j = r["job"]
+            step = j["step"].rstrip("…")
+            if step and step != last:
+                last = step
+                print(f"{j['repo']}: {step}", flush=True)
+            if not r["running"]:
+                break
+            time.sleep(1)
+        if j["error"]:
+            raise SystemExit(f"brain: {j['error']}")
+        print(f"Done in {j['finished'] - j['started']:.0f} s, {j['changed']} documents read.")
+    if a.action in ("add", "sync", "list"):
+        for x in call("GET", "/api/repos")["repos"]:
+            print(f"{x['name']}: " + (", ".join(f"{n} {k}" for k, n in x["counts"].items()) or "nothing read yet") + f" ({x['pieces']} pieces)")
+    elif a.action == "remove":
+        call("DELETE", "/api/repos/" + quote(what), timeout=120)
+        print(f"Removed {what}.")
+    elif a.action == "search":
+        from .repos import render
+        print(render(call("POST", "/api/repos/search", {"query": what, "repo": a.repo, "kind": a.kind, "k": a.k})["hits"], 600) or "Nothing found.")
+    elif a.action == "read":
+        print(call("GET", "/api/repos/read?" + urlencode({"ref": what, "repo": a.repo, "limit": 200000}))["text"])
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="brain", description="Long-term memory for you and your agents.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -173,6 +214,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
     p = sub.add_parser("mcp", help="the MCP server: recall, remember, get_note, forget")
     p.add_argument("action", nargs="?", default="run", choices=["run", "install", "uninstall"])
+    p = sub.add_parser("repo", help="GitHub repositories as knowledge")
+    p.add_argument("action", choices=["add", "list", "sync", "remove", "search", "read"])
+    p.add_argument("what", nargs="*")
+    p.add_argument("--kind", default="")
+    p.add_argument("--repo", default="")
+    p.add_argument("-k", type=int, default=8)
     p = sub.add_parser("autostart", help="start Brain when you log in (Windows)")
     p.add_argument("action", choices=["on", "off", "status"])
     a = ap.parse_args(argv)
@@ -210,6 +257,8 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"brain: hook script missing at {HOOK}")
         path = settings_path(a.settings)
         print({"install": hook_install, "uninstall": hook_uninstall, "status": hook_status}[a.action](path))
+    elif a.cmd == "repo":
+        repo_cmd(a)
     elif a.cmd == "autostart":
         print(autostart(a.action))
     elif a.cmd == "mcp":

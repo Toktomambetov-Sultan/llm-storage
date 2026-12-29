@@ -208,6 +208,7 @@ const ChatPage = {
     const thinking = isLive ? this.live.thinking : meta.thinking;
     const text = isLive ? this.live.text : m.content;
     const rec = (isLive ? this.live.recall?.items : meta.recalled) || [];
+    const src = (isLive ? this.live.recall?.sources : meta.sources) || [];
     const memEv = isLive ? this.live.memory : meta.memory_events;
     const written = (memEv || []).filter(e => e.type === 'created' || e.type === 'merged').length;
     const memorizing = isLive && this.live.answerDone && !this.live.finished && (isLive ? this.live.memoryOn : true);
@@ -225,7 +226,7 @@ const ChatPage = {
       ${meta.truncated ? '<div class="msg-note">The reply hit the length limit and was cut off.</div>' : ''}
       ${err ? `<div class="msg-err">${icon('alert')}<span class="grow">${esc(err.message)}</span><button data-act="regen">${icon('retry')} Retry</button></div>` : ''}
       ${streaming ? '' : `<div class="msg-foot">
-        ${meta.memory_on === false ? '<span class="chip" title="Memory was off for this reply">memory off</span>' : `<button class="chip accent" data-act="inspect" title="Show what was recalled">${icon('brain')} ${rec.length} memor${rec.length === 1 ? 'y' : 'ies'}</button>`}
+        ${meta.memory_on === false ? '<span class="chip" title="Memory was off for this reply">memory off</span>' : `<button class="chip accent" data-act="inspect" title="Show what was recalled">${icon('brain')} ${rec.length} memor${rec.length === 1 ? 'y' : 'ies'}${src.length ? ` · ${src.length} from repositories` : ''}</button>`}
         ${memorizing ? `<span class="chip"><span class="dot mem"></span> writing to memory…</span>` : written ? `<button class="chip good" data-act="inspect" title="Show what was written">${icon('plusnote')} ${written} note${written === 1 ? '' : 's'} written</button>` : ''}
         <span class="msg-stats">${stats}</span>
         <span class="spacer"></span>
@@ -613,7 +614,7 @@ const ChatPage = {
     if (L && (!this.selected || this.selected === L.assistantId)) {
       return {
         live: true, phase: L.phase, answerDone: L.answerDone, finished: L.finished, memoryOn: L.memoryOn,
-        recalled: L.recall?.items, recallMs: L.recall?.ms, shortTerm: L.recall?.short_term,
+        recalled: L.recall?.items, sources: L.recall?.sources || [], recallMs: L.recall?.ms, shortTerm: L.recall?.short_term,
         ctx: L.recall?.context_tokens, full: L.recall?.full_history_tokens,
         latency: L.metrics?.latency_ms, memory: L.memory, memoryMs: L.memoryMs, error: L.error,
         windowFrom: this.messages.length,
@@ -624,7 +625,7 @@ const ChatPage = {
     if (!m) return null;
     const meta = m.meta || {};
     return {
-      live: false, messageId: m.id, memoryOn: meta.memory_on !== false, recalled: meta.recalled || [],
+      live: false, messageId: m.id, memoryOn: meta.memory_on !== false, recalled: meta.recalled || [], sources: meta.sources || [],
       recallMs: meta.recall_ms, shortTerm: meta.short_term, ctx: meta.context_tokens, full: meta.full_history_tokens,
       latency: meta.latency_ms, memory: meta.memory_events, memoryMs: meta.memorize_ms, error: meta.error,
       windowFrom: this.messages.indexOf(m) - 1, finished: true, answerDone: true,
@@ -666,10 +667,12 @@ const ChatPage = {
     const rec = d.recalled;
     const recSec = off ? '' : `<div class="insp-sec"><h4>Recalled <em>${rec ? rec.length : '…'}</em></h4>
       ${!rec ? '<div class="insp-empty">Searching…</div>' : rec.length ? `<div class="rc-list">${rec.map((r, i) => this.rcardHTML(r, i)).join('')}</div>` : '<div class="insp-empty">Nothing related in long-term memory.</div>'}</div>`;
+    const srcSec = off || !d.sources?.length ? '' : `<div class="insp-sec"><h4>From your repositories <em>${d.sources.length}</em></h4>
+      <div class="rc-list">${d.sources.map((h, i) => repoHitHTML(h, i)).join('')}</div></div>`;
     const mem = d.memory;
     const memSec = off ? '' : `<div class="insp-sec"><h4>Written to memory <em>${mem ? mem.length + ' change' + (mem.length === 1 ? '' : 's') : ''}</em></h4>
       ${!mem ? (d.answerDone && !d.error ? '<div class="insp-empty"><span class="dot mem"></span> Writing notes, choosing links…</div>' : '<div class="insp-empty">After the answer.</div>') : mem.length ? `<div class="rc-list">${mem.map((e, i) => this.evHTML(e, i)).join('')}</div>` : '<div class="insp-empty">Nothing new worth remembering.</div>'}</div>`;
-    box.innerHTML = head + `<div class="insp-body">${steps}${ctx}${recSec}${memSec}${stm}</div>`;
+    box.innerHTML = head + `<div class="insp-body">${steps}${ctx}${recSec}${srcSec}${memSec}${stm}</div>`;
     this.bindInspector();
   },
 
