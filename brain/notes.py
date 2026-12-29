@@ -34,6 +34,16 @@ class Link:
     id: str
     why: str = ""
     weight: float = 1.0
+    by: str = "model"           # model: chosen for a reason | exact: a fact replaced or drawn from | similar: only close in meaning
+
+
+def link_origin(why: str) -> str:
+    """How a link from before `by` was recorded came about, told by its reason."""
+    if why == "found close during sleep":
+        return "similar"
+    if why.startswith(("replaces an older fact", "replaced by a newer fact", "drawn from this episode", "a lasting fact drawn")):
+        return "exact"
+    return "model"
 
 
 @dataclass
@@ -68,7 +78,8 @@ class Note:
         links = []
         for l in d.get("links") or []:
             if isinstance(l, dict) and l.get("id"):
-                links.append(Link(id=str(l["id"]), why=str(l.get("why", "")), weight=float(l.get("weight", 1.0))))
+                links.append(Link(id=str(l["id"]), why=str(l.get("why", "")), weight=float(l.get("weight", 1.0)),
+                                  by=l.get("by") if l.get("by") in ("model", "exact", "similar") else link_origin(str(l.get("why", "")))))
             elif isinstance(l, str):
                 links.append(Link(id=l))
         kind = d.get("kind") if d.get("kind") in KINDS else "semantic"
@@ -99,16 +110,23 @@ class Note:
         return [l.id for l in self.links]
 
     def add_link(self, other: str, why: str = "") -> bool:
-        if other == self.id or other in self.link_ids():
+        if other == self.id:
             return False
-        self.links.append(Link(id=other, why=why))
+        by = link_origin(why)
+        for l in self.links:
+            if l.id == other:
+                if l.by != "similar" or by == "similar":
+                    return False
+                l.why, l.by = why, by             # a real reason takes the place of mere closeness
+                return True
+        self.links.append(Link(id=other, why=why, by=by))
         return True
 
 
 def to_markdown(n: Note) -> str:
     meta = n.to_dict()
     body = meta.pop("content")
-    meta["links"] = [{"id": l.id, "why": l.why, "weight": round(l.weight, 3)} for l in n.links]
+    meta["links"] = [{"id": l.id, "why": l.why, "weight": round(l.weight, 3), "by": l.by} for l in n.links]
     front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=1000).strip()
     out = [f"---\n{front}\n---", "", f"# {n.title or n.id}", "", body.strip(), ""]
     if n.links:

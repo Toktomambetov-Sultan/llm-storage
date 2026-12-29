@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ import numpy as np
 
 from . import notes as N
 from .embed import Embedder
+from .linking import batch_links
 from .llm import LinkDecision, NoteDraft, Usage
 from .notes import Note
 from .redact import redact, scrub
@@ -34,8 +36,16 @@ from .store import Store
 
 
 MIN_RECALL_SCORE = 0.12
+SIMILAR_LINK = 0.5        # activation a link made only because two notes are close passes on, next to a reasoned one
 RERANK_WEIGHT = 0.7
 RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
+
+
+# the whole message, not its start: "ok, but use Postgres" and "yes, do it" may hold a decision
+SMALL_TALK = re.compile(r"^\W*(?:(?:hi|hello|hey|thanks?|thank you|thx|ty|ok|okay|cool|nice|great|perfect|awesome|got it|bye|"
+                        r"(?:good )?(?:morning|evening|night)|so much|very much|a lot|"
+                        r"привет|здравствуйте|спасибо|большое|благодарю|ок|окей|хорошо|понятно|понял|поняла|ясно|супер|отлично|класс|пока)"
+                        r"\W*){1,4}$", re.I)
 
 
 def _parse(ts: str) -> float:
@@ -248,7 +258,7 @@ class MemorySystem:
             for nid, a in frontier.items():
                 for l in self.store.links_of(nid):
                     other = l["dst"] if l["src"] == nid else l["src"]
-                    spread = a * 0.5 * min(float(l["weight"] or 1.0), 2.0)
+                    spread = a * 0.5 * min(float(l["weight"] or 1.0), 2.0) * (SIMILAR_LINK if l["made_by"] == "similar" else 1.0)
                     if spread < 0.05 or spread <= activation.get(other, 0) or spread <= nxt.get(other, 0):
                         continue
                     nxt[other] = spread
@@ -295,19 +305,21 @@ class MemorySystem:
             r.score = RERANK_WEIGHT * x + (1 - RERANK_WEIGHT) * (r.score / top)
         return sorted(pool, key=lambda r: -r.score)
 
-    @_locked
     def _reinforce(self, results: list[Recalled]) -> None:
         """Using a memory strengthens it; notes recalled together strengthen their link."""
-        ids = {r.note.id for r in results}
+        self.strengthen([r.note.id for r in results], together=True)
+
+    @_locked
+    def strengthen(self, ids: list[str], together: bool = False) -> None:
         ts = N.now_iso()
-        for r in results:
-            n = self.store.get_note(r.note.id)
+        for i in ids:
+            n = self.store.get_note(i)
             if not n:
                 continue
             n.strength = min(3.0, effective_strength(n, 1e9) + 0.15)
             n.access_count += 1
             n.last_accessed = ts
-            for l in n.links:
+            for l in n.links if together else []:
                 if l.id in ids:
                     l.weight = min(3.0, l.weight + 0.1)
             scrub(n)
@@ -318,17 +330,57 @@ class MemorySystem:
     async def memorize(self, llm, user: str, assistant: str, chat_id: str, model: str,
                        link_k: int, evolution: bool, known: list[Note]) -> tuple[list[dict], Usage]:
         """Write the exchange into long-term memory. Returns events for the UI, and token usage."""
-        events: list[dict] = []
         usage = Usage()
+        if SMALL_TALK.match(user):
+            return [], usage                  # "thanks", "ok": nothing to remember, so no model call
         drafts, u = await llm.extract_notes(redact(user), redact(assistant), known, model)
         usage.add(u)
-        for d in drafts:
-            if not d.content.strip():
-                continue
-            ev, u = await self._add_draft(llm, d, chat_id, model, link_k, evolution)
-            usage.add(u)
-            events.extend(ev)
+        events, u = await self._add_drafts(llm, [d for d in drafts if d.content.strip()], chat_id, model, link_k, evolution)
+        usage.add(u)
         return events, usage
+
+    async def _add_drafts(self, llm, drafts: list[NoteDraft], chat_id: str, model: str, link_k: int, evolution: bool,
+                          origin: dict | None = None) -> tuple[list[dict], Usage]:
+        """One call decides for all the notes of a message; a single note keeps the simpler question."""
+        events: list[dict] = []
+        usage = Usage()
+        if len(drafts) < 2 or getattr(llm, "mode", "") == "demo":
+            for d in drafts:
+                ev, u = await self._add_draft(llm, d, chat_id, model, link_k, evolution, origin)
+                usage.add(u)
+                events += ev
+            return events, usage
+        vecs = self.embedder.embed([self._embed_text(d) for d in drafts])
+        cands = [self.candidates(v, link_k) for v in vecs]
+        decisions, siblings, u = await batch_links(llm, model, drafts, cands)
+        usage.add(u)
+        made: dict[int, str] = {}
+        created: dict[int, dict] = {}
+        for i, (d, v, c) in enumerate(zip(drafts, vecs, cands)):
+            for ev in self.apply_draft(d, v, c, decisions.get(i), chat_id, evolution, origin=origin):
+                events.append(ev)
+                if ev["type"] == "created":
+                    made[i], created[i] = ev["id"], ev
+        why = {(i, j): w for i, j, w in siblings}
+        for i, j in self.link_siblings(siblings, made):
+            for a, b in ((i, j), (j, i)):
+                created[a]["links"].append({"id": made[b], "title": created[b]["title"], "why": why[(i, j)][:200]})
+        return events, usage
+
+    @_locked
+    def link_siblings(self, siblings: list[tuple[int, int, str]], made: dict[int, str]) -> list[tuple[int, int]]:
+        """Link notes written together. siblings: (draft, draft, why); made: draft -> the note it became."""
+        out = []
+        for i, j, why in siblings:
+            if i == j or i not in made or j not in made:
+                continue
+            a, b = self.store.get_note(made[i]), self.store.get_note(made[j])
+            if a and b and a.add_link(b.id, why[:200]):
+                b.add_link(a.id, why[:200])
+                self.save(a, reembed=False)
+                self.save(b, reembed=False)
+                out.append((i, j))
+        return out
 
     def candidates(self, vec: np.ndarray, link_k: int) -> list[tuple[Note, float]]:
         """The existing notes a new note might link to, merge into or replace: its nearest neighbours."""
@@ -455,13 +507,11 @@ class MemorySystem:
             drafts = [NoteDraft(title=" ".join(text.split()[:8]), content=text.strip(), kind=kind or "semantic",
                                 keywords=demo_keywords(text), tags=demo_tags(text), context="Added by hand.",
                                 importance=0.6)]
-        events = []
-        for d in drafts:
-            if kind in N.KINDS:
+        if kind in N.KINDS:
+            for d in drafts:
                 d.kind = kind
-            ev, u = await self._add_draft(llm, d, "manual", model, link_k, evolution, origin)
-            usage.add(u)
-            events.extend(ev)
+        events, u = await self._add_drafts(llm, drafts, "manual", model, link_k, evolution, origin)
+        usage.add(u)
         return events, usage
 
     # ---------------- sleep: consolidation and forgetting ----------------
@@ -567,5 +617,6 @@ class MemorySystem:
             if key in seen:
                 continue
             seen.add(key)
-            edges.append({"source": a, "target": b, "why": r["why"], "weight": round(float(r["weight"] or 1), 2)})
+            edges.append({"source": a, "target": b, "why": r["why"], "weight": round(float(r["weight"] or 1), 2),
+                          "by": r["made_by"] or "model"})
         return {"nodes": nodes, "edges": edges}

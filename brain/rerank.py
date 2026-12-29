@@ -25,7 +25,7 @@ ENGLISH_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
 MULTILINGUAL_MODEL = "BAAI/bge-reranker-v2-m3-int8"
 MODELS = {
     ENGLISH_MODEL: {"pool": 18, "hook_t": 0.15},
-    MULTILINGUAL_MODEL: {"pool": 8, "hook_t": 0.30},
+    MULTILINGUAL_MODEL: {"pool": 8, "hook_t": 0.15},
 }
 MODEL = os.environ.get("BRAIN_RERANK_MODEL", MULTILINGUAL_MODEL)
 THREADS = max(1, min(8, os.cpu_count() or 1))      # see embed.THREADS

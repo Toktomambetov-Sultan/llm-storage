@@ -29,13 +29,13 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel
 
 from . import config
 from .redact import SECRETS, redact  # noqa: F401 - repos reads SECRETS from here
-from .llm import Evolution, Extraction, LinkChoice, LinkDecision, LLMError, NoteDraft, Usage, _fmt_note
+from .linking import batch_links
+from .llm import Extraction, LinkDecision, LLMError, NoteDraft, Usage
 from .notes import Note
 
 CHUNK_CHARS = 24000
@@ -392,43 +392,6 @@ why it matters; title: at most 8 words; importance: 0 to 1.
 {text}
 </conversation>"""
 
-BATCH_LINK_PROMPT = """New notes, all from one conversation, are being added to a Zettelkasten-style \
-memory. Each new note lists its candidates: the existing notes most similar to it, shown in full \
-under <existing_notes>. New notes can also link to each other: refer to one as new-<number>.
-
-<new_notes>
-{new}
-</new_notes>
-
-<existing_notes>
-{existing}
-</existing_notes>
-
-Return one decision per new note, with its number in "draft":
-- action: "add" if it is new information; "merge" if a candidate already says the same thing \
-(give target_id and merged_content that combines both); "supersede" if it replaces an outdated \
-fact in a candidate, such as a changed plan or a newer version of a decision (give target_id); \
-"skip" if it adds nothing. Use "" for target_id and merged_content when they don't apply.
-- links: candidates, and other new notes (new-<number>), that are meaningfully related to it \
-(same person, project, place, cause or topic), each with a short reason. Unrelated notes get no link.
-- evolve: for linked candidates whose meaning changes in light of the new note, an updated context \
-sentence and tag list. Leave out candidates that don't need changing.
-Only use ids from that note's own candidates, or new-<number> of another new note. Merge, \
-supersede and evolve apply to candidates only."""
-
-
-class DraftDecision(BaseModel):
-    draft: int
-    action: Literal["add", "merge", "supersede", "skip"]
-    target_id: str
-    merged_content: str
-    links: list[LinkChoice]
-    evolve: list[Evolution]
-
-
-class BatchLinks(BaseModel):
-    decisions: list[DraftDecision]
-
 
 # ---------------- the importer ----------------
 class Importer:
@@ -741,7 +704,8 @@ class Importer:
             siblings = [(i, j, "same conversation") for i in range(len(drafts)) for j in range(i + 1, len(drafts))
                         if float(vecs[i] @ vecs[j]) >= t]
         elif any(cands) or len(drafts) > 1:
-            decisions, siblings = await self._batch_links(llm, model, drafts, cands)
+            decisions, siblings, u = await batch_links(llm, model, drafts, cands)
+            self._usage(u)
         origin = {"app": conv.app, "project": conv.project, "conversation": conv.title, "key": conv.key,
                   "date": iso(part.ts)}
         if self.job.get("review"):
@@ -765,52 +729,9 @@ class Importer:
                     if t == "created":
                         logged[i] = item
                     self._log(item)
-        await asyncio.to_thread(self._link_siblings, siblings, made, logged)
+        for i, j in await asyncio.to_thread(self.memory.link_siblings, siblings, made):
+            job["notes"]["links"] += 1
+            for k in (i, j):
+                if k in logged:
+                    logged[k]["links"] += 1
         return [n for n in (self.store.get_note(made[i]) for i in sorted(made)) if n]
-
-    def _link_siblings(self, siblings, made: dict[int, str], logged: dict[int, dict]) -> None:
-        for i, j, why in siblings:
-            if i == j or i not in made or j not in made:
-                continue
-            a, b = self.store.get_note(made[i]), self.store.get_note(made[j])
-            if not a or not b:
-                continue
-            if a.add_link(b.id, why[:200]):
-                b.add_link(a.id, why[:200])
-                self.memory.save(a)
-                self.memory.save(b)
-                self.job["notes"]["links"] += 1
-                for k in (i, j):
-                    if k in logged:
-                        logged[k]["links"] += 1
-
-    async def _batch_links(self, llm, model, drafts, cands) -> tuple[dict[int, LinkDecision], list[tuple[int, int, str]]]:
-        pool: dict[str, Note] = {}
-        new = []
-        for i, (d, cs) in enumerate(zip(drafts, cands)):
-            for n, _ in cs:
-                pool[n.id] = n
-            new.append(f"[new-{i}] title: {d.title}\nkind: {d.kind}\ncontent: {d.content}\ncontext: {d.context}\n"
-                       f"keywords: {', '.join(d.keywords)}\ncandidates: {', '.join(n.id for n, _ in cs) or '(none)'}")
-        prompt = BATCH_LINK_PROMPT.format(new="\n\n".join(new),
-                                          existing="\n\n".join(_fmt_note(n) for n in pool.values()) or "(none)")
-        out, u = await llm._structured(prompt, BatchLinks, model)
-        self._usage(u)
-        if out is None:
-            return {}, []
-        res: dict[int, LinkDecision] = {}
-        sib: list[tuple[int, int, str]] = []
-        for dd in out.decisions:
-            if not 0 <= dd.draft < len(drafts):
-                continue
-            ok = {n.id for n, _ in cands[dd.draft]}
-            for l in dd.links:
-                m = re.fullmatch(r"\[?new-(\d+)\]?", l.id.strip())
-                if m and int(m.group(1)) < len(drafts):
-                    sib.append((dd.draft, int(m.group(1)), l.why))
-            action = dd.action if ok or dd.action in ("add", "skip") else "add"
-            res[dd.draft] = LinkDecision(
-                action=action, target_id=dd.target_id if dd.target_id in ok else "",
-                merged_content=dd.merged_content, links=[l for l in dd.links if l.id in ok],
-                evolve=[e for e in dd.evolve if e.id in ok])
-        return res, sib

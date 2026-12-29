@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .notes import Note
+from .notes import Note, link_origin
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, content, context, keywords, tags,
   tokenize='porter unicode61');
 CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, model TEXT, dim INTEGER, vec BLOB);
-CREATE TABLE IF NOT EXISTS links(src TEXT, dst TEXT, why TEXT, weight REAL, PRIMARY KEY(src, dst));
+CREATE TABLE IF NOT EXISTS links(src TEXT, dst TEXT, why TEXT, weight REAL, made_by TEXT, PRIMARY KEY(src, dst));
 CREATE INDEX IF NOT EXISTS links_dst ON links(dst);
 CREATE TABLE IF NOT EXISTS chats(
   id TEXT PRIMARY KEY, title TEXT, created REAL, updated REAL, memory_on INTEGER DEFAULT 1,
@@ -58,6 +58,11 @@ class Store:
         self._vcache = None               # ((model, dim, gen), ids, matrix)
         with self.lock:
             self.db.executescript(SCHEMA)
+            if "made_by" not in [r["name"] for r in self.db.execute("PRAGMA table_info(links)")]:
+                self.db.execute("ALTER TABLE links ADD COLUMN made_by TEXT")
+                self.db.executemany("UPDATE links SET made_by=? WHERE src=? AND dst=?",
+                                    [(link_origin(r["why"] or ""), r["src"], r["dst"]) for r in
+                                     self.db.execute("SELECT src, dst, why FROM links").fetchall()])
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:
@@ -93,7 +98,7 @@ class Store:
                     )
                 self.db.execute("DELETE FROM links WHERE src=?", (n.id,))
                 for l in n.links:
-                    self.db.execute("INSERT OR REPLACE INTO links VALUES(?,?,?,?)", (n.id, l.id, l.why, l.weight))
+                    self.db.execute("INSERT OR REPLACE INTO links VALUES(?,?,?,?,?)", (n.id, l.id, l.why, l.weight, l.by))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -169,10 +174,10 @@ class Store:
         return [(r["id"], -float(r["s"])) for r in rows]
 
     def links_of(self, note_id: str) -> list[sqlite3.Row]:
-        return self.q("SELECT src, dst, why, weight FROM links WHERE src=? OR dst=?", (note_id, note_id))
+        return self.q("SELECT src, dst, why, weight, made_by FROM links WHERE src=? OR dst=?", (note_id, note_id))
 
     def all_links(self) -> list[sqlite3.Row]:
-        return self.q("SELECT src, dst, why, weight FROM links")
+        return self.q("SELECT src, dst, why, weight, made_by FROM links")
 
     # ---------------- chats ----------------
     def create_chat(self, title: str = "New chat", memory_on: bool = True) -> dict:

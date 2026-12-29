@@ -261,7 +261,8 @@ def test_model_path_batches_links_and_drops_bad_ids(tmp_path):
 
     from brain import config
     from brain.embed import Embedder
-    from brain.importer import BatchLinks, DraftDecision, Importer
+    from brain.importer import Importer
+    from brain.linking import BatchLinks, DraftDecision
     from brain.llm import Extraction, LinkChoice, NoteDraft, Usage
     from brain.memory import MemorySystem
     from brain.store import Store

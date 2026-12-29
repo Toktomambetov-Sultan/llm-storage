@@ -33,7 +33,7 @@ MIN_SCORE = 0.25            # below this a note is noise for an agent that did n
 # keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt. The re-ranker
 # judges that; when it isn't loaded or takes too long, the embedding similarity does. Each model's limits
 # are measured with `python -m brain.retrieval_eval run` and kept with the model (hook_t in embed, rerank).
-RERANK_BUDGET = 1.4         # seconds; the hook gives up after 2.5 and would then add nothing
+RERANK_BUDGET = 1.8         # seconds; the hook gives up after 2.5 and would then add nothing
 HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
 HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
 NOTE_CHARS = 450
@@ -80,7 +80,10 @@ class HookUsage:
     """Were the notes the hook put into a session used? When the session is learned, the reply to each
     prompt that got notes is read: a note counts as used when the reply repeats at least half of its
     distinctive words (and at least two). A rough, free signal of the hook's precision; the totals are
-    shown on the Metrics page."""
+    shown on the Metrics page. The signal is rough, so one match changes nothing: a note is strengthened
+    from the second session in which a reply used it (PROOF)."""
+    PROOF = 2
+
     def __init__(self):
         self.path = config.DATA_DIR / "agent-usage.json"
         try:
@@ -90,6 +93,7 @@ class HookUsage:
         self.data.setdefault("pending", {})          # transcript path -> [{at, notes: [{id, words}]}]
         self.data.setdefault("totals", {"prompts": 0, "injected": 0, "used": 0, "sessions": 0})
         self.data.setdefault("recent", [])
+        self.data.setdefault("notes", {})            # note id -> [sessions it was given in, sessions that used it]
 
     def _save(self) -> None:
         try:
@@ -116,6 +120,7 @@ class HookUsage:
             return None
         t = self.data["totals"]
         out = {"prompts": 0, "injected": 0, "used": 0}
+        given, used = set(), set()
         for it in items:
             reply = ""
             for turn in conv.turns:                   # the turn the prompt started: the first at or after it
@@ -133,14 +138,20 @@ class HookUsage:
             for n in it["notes"]:
                 w = set(n["words"])
                 out["injected"] += 1
+                given.add(n["id"])
                 if len(w & got) >= max(2, (len(w) + 1) // 2):
                     out["used"] += 1
+                    used.add(n["id"])
+        for i in given:
+            c = self.data["notes"].setdefault(i, [0, 0])
+            c[0] += 1
+            c[1] += i in used
         for k in out:
             t[k] += out[k]
         t["sessions"] += 1
         self.data["recent"] = (self.data["recent"] + [{"at": time.time(), "project": conv.project, **out}])[-50:]
         self._save()
-        return out
+        return {**out, "proven": sorted(i for i in used if self.data["notes"][i][1] >= self.PROOF)}
 
     def summary(self) -> dict:
         t = self.data["totals"]
@@ -307,7 +318,9 @@ class Bridge:
         for path in self.due(now):
             self.pending.pop(path, None)
             conv = parse_claude_code(Path(path))
-            self.usage.judge(path, conv)
+            verdict = self.usage.judge(path, conv)
+            if verdict and verdict["proven"]:
+                self.memory.strengthen(verdict["proven"])
             if conv and self.importer._done(conv.key) < len(conv.turns):
                 keys.append(conv.key)
         if not keys:
