@@ -771,7 +771,8 @@ class RepoIndex:
         from .embed import content_words
         words = [w.replace('"', "") for w in dict.fromkeys(content_words(CAMEL.sub(" ", query)) + content_words(query))][:24]
         if words and ok:
-            only = "" if len(ok) == len(docs) else f" AND rowid IN (SELECT id FROM chunks WHERE doc IN ({','.join(map(str, ok))}))"
+            # "+rowid": match the words first, then filter; without it SQLite looks up every allowed piece one by one
+            only = "" if len(ok) == len(docs) else f" AND +rowid IN (SELECT id FROM chunks WHERE doc IN ({','.join(map(str, ok))}))"
             rows = self.q(f"SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?{only} ORDER BY bm25(chunks_fts, 4.0, 1.0) LIMIT 40",
                           " OR ".join(f'"{w}"' for w in words))
             for r, x in enumerate(rows):
