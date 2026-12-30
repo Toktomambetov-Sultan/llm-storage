@@ -7,6 +7,8 @@
   brain remember "fact"                save a note (linked and merged like any other)
   brain rule "text" [--project NAME]   a rule every session starts with (--project: only in that project)
   brain rule                           the rules in force
+  brain reflect [--now]                what Brain learned from how it did (--now: look back now)
+  brain practice [--now]               how well the right notes come up, and notes that may be out of date
   brain learn TRANSCRIPT [--now]       queue a Claude Code session to be learned (--now: don't wait)
   brain hook install|uninstall|status [--settings FILE]
                                        wire the Claude Code hook into ~/.claude/settings.json
@@ -235,6 +237,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("commit", nargs="?", default="", help="restore: from this commit (default: the last that has it)")
     p = sub.add_parser("reflect", help="what Brain learned from looking back at how it did; --now looks back now")
     p.add_argument("--now", action="store_true")
+    p = sub.add_parser("practice", help="how well the right notes come up, and notes the code speaks against; --now practises now")
+    p.add_argument("--now", action="store_true")
     p = sub.add_parser("hook", help="wire the Claude Code hook")
     p.add_argument("action", choices=["install", "uninstall", "status"])
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
@@ -299,6 +303,17 @@ def main(argv: list[str] | None = None) -> None:
             for g in v["gaps"]:
                 print(f"  {g['question']}")
         print(f"{v['waiting']} exchange(s) waiting for the next reflection.")
+    elif a.cmd == "practice":
+        if a.now:
+            r = call("POST", "/api/memory/practice", {}, timeout=1800)
+            print(r.get("skipped") or f"Read {r['read']} past request(s), learned {r['learned']}, checked {r['checked']} note(s) with {r['calls']} model call(s)."
+                  + (f" Stopped early: {r['error']}" if r.get("error") else ""))
+        v = call("GET", "/api/memory/practice")
+        if score := next((x for x in reversed(v["scores"]) if x["of"]), None):
+            print(f"The right note came up for {score['right']} of {score['of']} past requests put aside.")
+        for n in v["doubted"]:
+            print(f"May be out of date: {n['title']} [{n['source']}]\n  The code now: {n['doubt']}")
+        print(f"{sum(v['today'].values())} of {v['limit']} model calls used today.")
     elif a.cmd == "learn":
         if a.transcript:
             r = call("POST", "/api/agent/learn", {"transcript": str(Path(a.transcript).resolve()), "final": a.now})

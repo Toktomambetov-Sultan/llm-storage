@@ -618,6 +618,14 @@ a.rhit { text-decoration: none; }
 .field[hidden] { display: none; }
 .rf-gap { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
 .rf-gap > button { flex: none; }
+.pr-doubt { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.pr-doubt p { margin: 0; }
+.pr-doubt .row { margin-top: auto; }
+.pr-calls { margin: 8px 0 0 !important; }
+.doubt { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.doubt .grow { flex: 1 1 200px; }
+.nv-practice { margin: 8px 0 0; padding-left: 20px; font-size: 13.5px; }
+.nv-practice li { margin: 4px 0; }
 .rf-entry { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .rf-entry p { margin: 6px 0 0 !important; }
 .rf-entry ul { margin: 6px 0 0; padding-left: 20px; }

@@ -70,6 +70,7 @@ class Settings:
     auto_sleep: bool = True           # sleep on its own once a day while the app is idle
     auto_deep_sleep: bool = True      # ...and then also fold episodes into facts and catch contradictions
     auto_reflect: bool = True         # ...and look back at how memory did, and learn from it (reflect.py)
+    daily_calls: int = 30             # model calls a day for second thoughts, practice and checking notes; 0: off
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
@@ -102,6 +103,7 @@ class Settings:
         self.auto_sleep = bool(self.auto_sleep)
         self.auto_deep_sleep = bool(self.auto_deep_sleep)
         self.auto_reflect = bool(self.auto_reflect)
+        self.daily_calls = _clamp(self.daily_calls, 0, 500)
         try:
             self.agent_idle_min = float(min(max(float(self.agent_idle_min), 0.0), 1440.0))
         except (TypeError, ValueError):

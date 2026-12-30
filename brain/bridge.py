@@ -25,8 +25,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import actions, config, intuition
+from . import actions, config, intuition, thought
 from .importer import parse_claude_code, project_name, projects_root
+from .sleep import _usable
 from .trouble import TroubleSync
 
 SAME_PROJECT_BOOST = 1.35
@@ -44,6 +45,10 @@ HABIT_CHARS = 280           # a preference or an earlier decision that comes up 
 ACT_STRICTER = 0.05         # a tool call says less than a prompt: the situation must fit better
 TICK_SECONDS = 30
 TROUBLE_EVERY = 600                     # seconds between reads of the troubleshooting cases
+# a go-ahead ("yes, go on", "ok, push it") starts no job of its own; "add a dark mode" does
+GO_AHEAD = re.compile(r"^(yes|yep|yeah|no|nope|ok|okay|sure|thanks|thank you|great|good|perfect|cool|continue|go|proceed|do it|push it|try again|again|stop|wait|done|да|нет|ок|давай|хорошо|спасибо|продолжай|ja|nein|gut|danke|weiter)\b.{0,30}$", re.I | re.S)
+THINK_AT_ONCE = 3
+THOUGHT_KEEPS = 15 * 60     # seconds a second thought waits for the session's next tool call
 MIN_WORDS_CHARS = 12      # less of your own words than this after cleaning: nothing to recall against
 
 # what the editor and Claude Code add around a prompt, and pasted material: not what you asked
@@ -247,6 +252,11 @@ class Bridge:
                       "last_recall": None}
         self.task: asyncio.Task | None = None
         self.reflect = None                        # reflect.Reflection, set by the app
+        self.practice = None                       # practice.Practice, set by the app: counts the day's calls
+        self.llm_of = None
+        self.loop_: asyncio.AbstractEventLoop | None = None
+        self.thinking = 0
+        self.thoughts: dict[str, dict] = {}        # transcript -> what a second thought about its last prompt found
         self.trouble = TroubleSync(memory)
         self.usage = HookUsage()
         self.given = Given()
@@ -292,7 +302,7 @@ class Bridge:
             rows.append((score, src, r))
         rows.sort(key=lambda x: -x[0])
         rows = [x for x in rows if x[0] >= min_score][:k]
-        notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind,
+        notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind, "doubt": r.note.doubt,
                   "source": src, "created": r.note.created, "score": round(score, 3)} for score, src, r in rows]
         rules, fits = [], []
         if strict:
@@ -306,6 +316,8 @@ class Bridge:
             self.given.add(transcript, notes + rules + fits)
             kw = {r.note.id: r.note.keywords for _, _, r in rows}
             self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes] + fits)
+        if strict and transcript:
+            self.think(query, project, transcript)
         self.stats["recalls"] += 1
         self.stats["recalled_notes"] += len(notes) + len(fits)
         self.stats["last_recall"] = time.time()
@@ -318,25 +330,70 @@ class Bridge:
         said = {l.id for r in begin for l in r.links}
         idle = {i for i in self.reflect.data["notes"] if self.reflect.idle(i)} if self.reflect else set()
         return [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind, "outcome": r.note.outcome,
-                 "source": self.memory.source_of(r.note), "created": r.note.created, "score": round(r.fit, 3), "cue": r.cue}
+                 "doubt": r.note.doubt, "source": self.memory.source_of(r.note), "created": r.note.created, "score": round(r.fit, 3), "cue": r.cue}
                 for r in self.memory.fitting(texts, project, exclude | said | idle, **kw)]
+
+    # ---- a second thought ----
+    def think(self, request: str, project: str, transcript: str) -> None:
+        """Start working out in the background what matters for this prompt; act() hands it over (thought.py)."""
+        self.thoughts.pop(transcript, None)            # about the prompt before
+        llm = self.llm_of() if self.llm_of else None
+        if (not self.practice or not self.loop_ or GO_AHEAD.match(request) or self.thinking >= THINK_AT_ONCE
+                or not _usable(llm) or not self.practice.calls.take("thought")):
+            return
+        t = self.thoughts[transcript] = {"at": time.time(), "notes": None}
+        for k in [k for k, x in self.thoughts.items() if time.time() - x["at"] > THOUGHT_KEEPS]:
+            del self.thoughts[k]
+        self.thinking += 1
+        asyncio.run_coroutine_threadsafe(self._think(t, llm, request, project, transcript), self.loop_)
+
+    async def _think(self, t: dict, llm, request: str, project: str, transcript: str) -> None:
+        try:
+            notes = await asyncio.to_thread(thought.candidates, self.memory, request, project)
+            picked = await thought.think(self.memory, llm, config.load_settings().memory_model, request, project, notes)
+            t["notes"] = [n.id for n in picked[: thought.PICKS]]
+            self.stats["thoughts"] = self.stats.get("thoughts", 0) + 1
+            await asyncio.to_thread(self.practice.saw, f"cc:{Path(transcript).stem}", request, picked)
+        except Exception as e:  # noqa: BLE001 - the session goes on without it
+            self.stats["thought_error"] = str(e)[:200]
+        finally:
+            self.thinking -= 1
+
+    def _thought(self, transcript: str, project: str, begin: list) -> list[dict]:
+        """What the second thought found, once, without what the session has already."""
+        t = self.thoughts.get(transcript)
+        if not t or t["notes"] is None:
+            return []
+        self.thoughts.pop(transcript, None)
+        if time.time() - t["at"] > THOUGHT_KEEPS:
+            return []
+        have = {*self.given.notes(transcript), *(n.id for n in begin), *(l.id for n in begin for l in n.links)}
+        notes = [n for i in t["notes"] if i not in have and (n := self.memory.store.get_note(i)) and not n.superseded_by]
+        return [{"id": n.id, "title": n.title, "content": n.content, "kind": n.kind, "outcome": n.outcome, "doubt": n.doubt,
+                 "source": self.memory.source_of(n), "created": n.created, "score": 1.0, "cue": "the request"} for n in notes]
 
     # ---- the moment of action ----
     def act(self, tool: str, path: str, command: str, cwd: str, transcript: str, agent: str = "") -> dict:
-        """A session starts some kind of work: the notes that matter in it, once per kind of work."""
+        """A tool ran. If it starts some kind of work: the notes that matter in it, once per kind of work. And what
+        a second thought about the prompt found, once it is ready."""
         none = {"notes": [], "context": ""}
         now = actions.situation(tool, path, command)
-        if not now:
+        ready = not agent and (self.thoughts.get(transcript) or {}).get("notes") is not None
+        if not now and not ready:
             return none
-        key, phrases = now
+        key, phrases = now or ("", ())
         if agent:                                     # a subagent does not see what its session was given
             transcript += f"#{agent}"
-        if self.given.did(transcript, key):
+        if key and self.given.did(transcript, key):
+            key = ""
+        if not key and not ready:
             return none
         project = project_name(cwd) if cwd else ""
         begin = self.reflect.at_start(project) if self.reflect else []
-        notes = self.fitting(list(phrases), project, set(self.given.notes(transcript)) | {n.id for n in begin}, begin,
-                             habits=2, choices=1, howtos=1, stricter=ACT_STRICTER)
+        notes = self._thought(transcript, project, begin) if ready else []
+        if key:
+            notes += self.fitting(list(phrases), project, set(self.given.notes(transcript)) | {n.id for n in begin} | {n["id"] for n in notes}, begin,
+                                  habits=2, choices=1, howtos=1, stricter=ACT_STRICTER, own_choices=True)
         self.given.add(transcript, notes, key)
         if not notes:
             return none
@@ -424,6 +481,7 @@ class Bridge:
                     self._trouble_at = time.time()
 
     def start(self) -> None:
+        self.loop_ = asyncio.get_running_loop()
         if not self.task or self.task.done():
             self.task = asyncio.create_task(self.loop())
 
@@ -460,6 +518,10 @@ def render_rules(rules: list[dict]) -> str:
                      + [f"- **{n['title']}**" + (f": {clip(n['content'])}" if n["content"].strip(". ") != n["title"].strip(". ") else "") for n in rules])
 
 
+def doubtful(n: dict) -> str:
+    return f" [Probably out of date. The code now: {n['doubt']}]" if n.get("doubt") else ""
+
+
 def render_fitting(notes: list[dict], project: str) -> str:
     if not notes:
         return ""
@@ -470,7 +532,7 @@ def render_fitting(notes: list[dict], project: str) -> str:
         where = "this project" if project and n["source"] == project else n["source"]
         how = f" Outcome: {n['outcome']}." if n.get("outcome") else ""
         lines.append(f"- {'Decided' if n['kind'] == 'decision' else 'How to' if n['kind'] == 'procedural' else 'Wants'} ({where}, {n['created'][:10]}): "
-                     f"**{n['title']}**: {clip(n['content'], HABIT_CHARS)}{how}")
+                     f"**{n['title']}**: {clip(n['content'], HABIT_CHARS)}{how}{doubtful(n)}")
     return "\n".join(lines)
 
 
@@ -482,5 +544,5 @@ def render(notes: list[dict], project: str) -> str:
     lines = [head]
     for n in notes:
         where = "this project" if project and n["source"] == project else n["source"]
-        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}): {clip(n['content'])}")
+        lines.append(f"- **{n['title']}** ({where}, {n['created'][:10]}): {clip(n['content'])}{doubtful(n)}")
     return "\n".join(lines)

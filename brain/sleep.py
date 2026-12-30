@@ -268,12 +268,13 @@ class AutoSleep:
     EVERY_H = 24
     CHECK_S = 300
 
-    def __init__(self, memory, busy, llm_of, backup=None, reflect=None):
+    def __init__(self, memory, busy, llm_of, backup=None, reflect=None, practice=None):
         self.memory = memory
         self.busy = busy              # () -> bool: an import runs or a chat is answering
         self.llm_of = llm_of
         self.backup = backup          # backup.Backup: the notes are committed after every sleep
         self.reflect = reflect        # reflect.Reflection: a deep sleep starts with a look back at how memory did
+        self.practice = practice      # practice.Practice: after an automatic deep sleep, rehearse and check notes
         self.last_activity = time.time()
         self.task: asyncio.Task | None = None
         self.path = config.DATA_DIR / "sleep.json"
@@ -312,6 +313,8 @@ class AutoSleep:
         if deep:
             out.update(await DeepSleep(self.memory).run(self.llm_of(), s.memory_model,
                                                         clusters=3 if auto else 6, pairs=12 if auto else 24))
+        if deep and auto and self.practice and s.daily_calls:
+            out["practice"] = await self._practise(s)
         if self.backup:
             n = self.memory.store.note_count()
             out["backup"] = await asyncio.to_thread(self.backup.save, f"{'Deep' if deep else 'Light'} sleep, {n} notes")
@@ -325,6 +328,14 @@ class AutoSleep:
             return {"error": str(e)[:200]}
         return {k: len(v) if isinstance(v, list) else v for k, v in r.items()
                 if k in ("read", "helped", "misled", "lessons", "gaps", "answered", "calls", "error", "skipped")}
+
+    async def _practise(self, s) -> dict:
+        try:
+            r = await self.practice.run(self.llm_of(), s.memory_model, True)
+        except Exception as e:  # noqa: BLE001 - failed practice must not cost the sleep
+            return {"error": str(e)[:200]}
+        return {k: len(v) if isinstance(v, list) else v for k, v in r.items()
+                if k in ("read", "learned", "checked", "doubted", "calls", "error", "skipped")}
 
     async def loop(self) -> None:
         while True:

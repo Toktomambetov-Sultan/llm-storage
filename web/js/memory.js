@@ -29,10 +29,12 @@ const NoteView = {
     const html = `
       <div class="row"><span class="kind ${n.kind}" title="${KIND_HELP[n.kind]}">${n.kind}</span>${n.tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}${n.superseded_by ? `<button class="chip warn" data-note="${n.superseded_by}">Outdated${n.replaced_on ? ` since ${App.when(n.replaced_on)}` : ''}: replaced by a newer note →</button>` : ''}</div>
       <div class="nv-content" id="nv-content">${esc(n.content)}</div>
+      ${n.doubt ? `<div class="doubt">${icon('alert')}<span class="grow"><b>Probably out of date.</b> The code now: ${esc(n.doubt)}</span><button id="nv-true">Still true</button></div>` : ''}
       ${n.context ? `<div class="meta" style="font-size:13px">${icon('info')} ${esc(n.context)}</div>` : ''}
       ${n.kind === 'rule' ? `<div class="nv-sec"><h4>Holds</h4><span class="chip">${esc(n.scope || 'everywhere')}</span></div>` : ''}
       ${n.outcome ? `<div class="nv-sec"><h4>How it turned out</h4><div>${esc(cap(n.outcome))}</div></div>` : ''}
       ${n.cues?.length ? `<div class="nv-sec"><h4>Comes to mind when you…</h4><div class="nv-cues">${n.cues.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div></div>` : ''}
+      ${n.practice?.length ? `<div class="nv-sec"><details><summary class="meta" style="cursor:pointer">Practised with ${n.practice.length} request${n.practice.length === 1 ? '' : 's'}</summary><ul class="nv-practice">${n.practice.map(c => `<li>${esc(c)}</li>`).join('')}</ul></details></div>` : ''}
       <div class="nv-sec"><h4>Strength</h4>
         <div class="bar s" title="${n.effective_strength}"><i style="width:${Math.max(2, strength * 100)}%"></i></div>
         <div class="meta" style="margin-top:6px">${n.effective_strength < 0.1 ? 'Faded: rarely recalled unless strongly cued.' : n.effective_strength > 1.2 ? 'Strong: recalled often.' : 'Normal.'} Recalled ${n.access_count} time${n.access_count === 1 ? '' : 's'}, last ${App.when(n.last_accessed)}. Importance ${Math.round(n.importance * 100)}%.</div>
@@ -54,6 +56,8 @@ const NoteView = {
       onMount: (root, acts) => {
         $$('[data-note]', root).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
         $('#nv-copy', acts).onclick = () => App.copy(n.id);
+        const ok = $('#nv-true', root);
+        if (ok) ok.onclick = () => NoteView.confirm(n.id, ok).then(done => { if (done) NoteView.open(n.id); });
         $('#nv-del', acts).onclick = async () => {
           if (!await App.ask({ title: 'Delete this memory?', text: `“${n.title}” will be deleted, and links to it removed from other notes.`, okText: 'Delete', danger: true })) return;
           try {
@@ -68,6 +72,16 @@ const NoteView = {
         $('#nv-edit', acts).onclick = () => NoteView.edit(n, root);
       },
     });
+  },
+
+  async confirm(id, button) {
+    try {
+      await App.busy(button, () => App.api('POST', `/api/memory/notes/${encodeURIComponent(id)}/confirm`));
+      App.flash('Kept as true. It is checked again only when its text changes.');
+      App.page?.refresh?.();
+      App.page?.loadPractice?.();
+      return true;
+    } catch (e) { App.flash(e.message, { bad: true }); return false; }
   },
 
   edit(n, root) {
@@ -140,6 +154,10 @@ const MemoryPage = {
         <summary>${icon('evolve')}<b>Reflection</b><span class="meta grow" id="m-reflect-line">Looking…</span>${icon('down', 'fold')}</summary>
         <div class="reflect-body" id="m-reflect-body"></div>
       </details>
+      <details class="reflect" id="m-practice"${this.practiceOpen ? ' open' : ''}>
+        <summary>${icon('play')}<b>Practice</b><span class="meta grow" id="m-practice-line">Looking…</span>${icon('down', 'fold')}</summary>
+        <div class="reflect-body" id="m-practice-body"></div>
+      </details>
       <div class="toolbar">
         <div class="search">${icon('search')}<input type="search" id="m-q" placeholder="Search notes" aria-label="Search notes" value="${esc(this.q)}"></div>
         <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ...KINDS.map(k => [k, cap(k)])].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
@@ -156,6 +174,7 @@ const MemoryPage = {
       { label: 'Light sleep', sub: 'Merge duplicates, link close notes. No model.', icon: 'sleep', run: () => this.sleep(false) },
       { label: 'Deep sleep', sub: 'Also reflect, turn events into lasting facts and retire contradicted ones. A few memory-model calls.', icon: 'spark', run: () => this.sleep(true) },
       { label: 'Reflect', sub: 'Look back at recent answers: which notes helped, misled or were missing, and what your corrections teach. Part of deep sleep too.', icon: 'evolve', run: () => this.reflect() },
+      { label: 'Practise', sub: 'Rehearse with your past requests, so that the right note comes to mind, and compare notes with their project’s code. Up to the daily limit of model calls.', icon: 'play', run: () => this.practise() },
     ]);
     $('#m-more').onclick = e => App.menu(e.currentTarget, [
       { label: 'Rebuild index from files', sub: 'After editing the markdown files by hand', icon: 'refresh', run: () => this.reindex() },
@@ -168,8 +187,59 @@ const MemoryPage = {
     $('#m-test').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); test(); } };
     $('#m-reflect').ontoggle = e => { this.reflectOpen = e.target.open; };
     $('#m-rules').ontoggle = e => { this.rulesOpen = e.target.open; };
+    $('#m-practice').ontoggle = e => { this.practiceOpen = e.target.open; };
     this.refresh();
     this.loadReflection();
+    this.loadPractice();
+  },
+
+  // ---- practice: rehearsing with past requests, and checking notes against the code ----
+  async loadPractice() {
+    const line = $('#m-practice-line');
+    if (!line) return;
+    let v;
+    try { v = await App.api('GET', '/api/memory/practice'); }
+    catch (e) { line.textContent = e.message; return; }
+    if (!document.contains(line)) return;
+    const s = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+    const used = v.today.thought + v.today.practice + v.today.check, score = v.scores.filter(x => x.of).at(-1), last = v.journal[0];
+    line.textContent = !v.limit ? 'Off: the daily limit of model calls is 0 (Settings, Memory).'
+      : !last ? 'Brain rehearses with your past requests once a day and checks notes against the code. Nothing yet.'
+      : [score && `The right note came up for ${score.right} of ${score.of} past requests.`, v.doubted.length ? `${s(v.doubted.length, 'note')} may be out of date.` : '', `Last practised ${App.when(last.at)}.`].filter(Boolean).join(' ');
+    const entry = e => {
+      const bits = [e.read && `${s(e.read, 'past request')} read`, e.imagined && `new requests imagined for ${s(e.imagined, 'note')}`, e.learned && `${s(e.learned, 'missed request')} learned`,
+        e.checked && `${s(e.checked, 'note')} checked against the code`, e.cleared && `${s(e.cleared, 'note')} found true again`, s(e.calls, 'model call')].filter(Boolean);
+      const test = e.undone ? 'What this round learned made the test worse, so it was taken back.' : e.after?.of ? `Right note for ${e.before.right} of ${e.before.of} before, ${e.after.right} of ${e.after.of} after.` : '';
+      return `<div class="rf-entry"><div><b>${App.when(e.at)}</b> <span class="meta">${bits.join(', ')}</span></div>
+        ${test ? `<p>${test}</p>` : ''}
+        ${e.doubted.length ? `<ul>${e.doubted.map(x => `<li><button class="rf-note" data-note="${x.id}">${esc(x.title)}</button> may be out of date: ${esc(x.doubt)}</li>`).join('')}</ul>` : ''}
+        ${e.error ? `<p class="meta">Stopped early: ${esc(e.error)}. The rest is done next time.</p>` : ''}</div>`;
+    };
+    const body = $('#m-practice-body');
+    body.innerHTML = `
+      <p class="meta">After its daily sleep, Brain rehearses: which note should have come to mind for something you asked? One conversation in four is put aside to test it. Notes about a project are compared with its code; what no longer fits is marked, never changed.</p>
+      ${v.doubted.length ? `<section><h4>May be out of date</h4><div class="rf-list">${v.doubted.map(x => `<div class="pr-doubt"><button class="rf-note" data-note="${x.id}">${esc(x.title)}</button><span class="chip">${esc(x.source)}</span><p>The code now: ${esc(x.doubt)}</p><div class="row"><button data-true="${x.id}">Still true</button><button data-note="${x.id}">Open note</button></div></div>`).join('')}</div></section>` : ''}
+      <section><h4>Model calls today</h4>
+        <div class="bar s" title="${used} of ${v.limit}"><i style="width:${v.limit ? Math.min(100, used / v.limit * 100) : 0}%"></i></div>
+        <p class="meta pr-calls">${used} of ${v.limit}: ${v.today.thought} on what matters for your prompts, ${v.today.practice} on practice, ${v.today.check} on checking notes.</p></section>
+      ${v.journal.length ? `<section><h4>Journal</h4>${v.journal.map(entry).join('')}</section>` : ''}
+      <div class="row"><button id="m-practice-now"${v.running || used >= v.limit ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Practising…' : `${icon('play')} Practise now`}</button><span class="meta">${!v.limit ? 'Off in Settings' : used >= v.limit ? 'Today’s calls are used up' : 'Takes a few minutes'}</span></div>`;
+    $$('[data-note]', body).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
+    $$('[data-true]', body).forEach(b => b.onclick = () => NoteView.confirm(b.dataset.true, b));
+    $('#m-practice-now').onclick = () => this.practise();
+  },
+
+  async practise() {
+    $('#m-practice').open = true;
+    const b = $('#m-practice-now');
+    if (b) { b.disabled = true; b.innerHTML = '<span class="spinner"></span> Practising…'; }
+    $('#m-practice-line').textContent = 'Practising with past requests…';
+    try {
+      const r = await App.api('POST', '/api/memory/practice'), s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+      App.flash(r.skipped || (!r.calls && !r.read ? 'Nothing new to practise with' : `Read ${s(r.read, 'request')}, checked ${s(r.checked, 'note')}: ${r.doubted.length} may be out of date`));
+      App.poll(); this.refresh();
+    } catch (e) { App.flash(e.message, { bad: true }); }
+    this.loadPractice();
   },
 
   // ---- reflection: what Brain learned from looking back at how it did ----
@@ -337,7 +407,7 @@ const MemoryPage = {
   cardHTML(n, i) {
     return `
       <button class="ncard${n.superseded_by ? ' superseded' : ''}" data-note="${n.id}" style="animation-delay:${Math.min(i % PAGE_SIZE, 20) * 20}ms">
-        <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span>${n.superseded_by ? '<span class="chip warn">outdated</span>' : ''}<span class="when">${App.ago(n.created)}</span></span>
+        <span class="nc-top"><span class="kind ${n.kind}">${n.kind}</span>${n.superseded_by ? '<span class="chip warn">outdated</span>' : n.doubt ? '<span class="chip warn">may be out of date</span>' : ''}<span class="when">${App.ago(n.created)}</span></span>
         <h3>${esc(n.title || n.content.slice(0, 60))}</h3>
         <p>${esc(n.content)}</p>
         ${n.tags.length ? `<span class="tags">${n.tags.slice(0, 4).map(t => `<span class="chip">${esc(t)}</span>`).join('')}</span>` : ''}
@@ -392,6 +462,7 @@ const MemoryPage = {
       if (c.faded) parts.push(`${c.faded} faded note${c.faded === 1 ? '' : 's'}`);
       if (r.reflection?.lessons) parts.push(`${r.reflection.lessons} rule${r.reflection.lessons === 1 ? '' : 's'} learned`);
       if (r.reflection) this.loadReflection();
+      this.loadPractice();
       App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }

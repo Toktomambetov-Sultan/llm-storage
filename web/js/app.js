@@ -462,6 +462,7 @@ const App = {
         ${rng('s-hops', 'Link hops', 0, 3, 1, s.hops, 'How far recall spreads along links from the notes it finds directly.')}
         ${rng('s-link', 'Link candidates', 0, 15, 1, s.link_k, 'How many similar notes a new note is compared with to choose its links.')}
         ${rng('s-hl', 'Forgetting half-life (days)', 1, 365, 1, Math.round(s.half_life_days), 'An unused memory loses half its strength in this time. Important notes fade slower.')}
+        ${rng('s-calls', 'Model calls a day on its own', 0, 200, 5, s.daily_calls, 'For thinking about your prompts, practising with past requests and checking notes against the code. 0 turns all three off.')}
         <label class="check-row"><input type="checkbox" id="s-evo" ${s.evolution ? 'checked' : ''}><span>Memory evolution<br><small class="meta">A new note may update the context and tags of notes it links to (A-MEM).</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-asleep" ${s.auto_sleep ? 'checked' : ''}><span>Sleep on its own<br><small class="meta">Once a day, after 30 minutes with nothing happening: merge duplicates and link close notes.</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-adeep" ${s.auto_deep_sleep ? 'checked' : ''}><span>Deep sleep<br><small class="meta">Then also turn related events into lasting facts and retire facts that newer ones contradict. A few calls to the memory model.</small></span></label>
@@ -483,7 +484,7 @@ const App = {
           catch (e) { App.flash(e.message, { bad: true }); }
         };
         const deb = (patch) => { clearTimeout(timer); timer = setTimeout(() => save(patch()), 300); };
-        const ranges = { 's-short': 'short_term_messages', 's-k': 'recall_k', 's-hops': 'hops', 's-link': 'link_k', 's-hl': 'half_life_days', 's-aidle': 'agent_idle_min' };
+        const ranges = { 's-short': 'short_term_messages', 's-k': 'recall_k', 's-hops': 'hops', 's-link': 'link_k', 's-hl': 'half_life_days', 's-aidle': 'agent_idle_min', 's-calls': 'daily_calls' };
         Object.entries(ranges).forEach(([id, key]) => {
           const el = $('#' + id, root);
           el.oninput = () => { el.nextElementSibling.textContent = el.value; deb(() => ({ [key]: Number(el.value) })); };

@@ -25,6 +25,7 @@ import yaml
 # it applies to. A model never makes a rule out of one message: see reflect.py.
 KINDS = ("episodic", "semantic", "procedural", "decision", "rule")
 CUES_MAX = 6
+PRACTICE_MAX = 24            # requests kept per note from practice
 ID_RE = re.compile(r"^n-[0-9]{8}-[0-9a-f]{6,16}$")      # 6 characters until 2026-12-30, 8 since
 FLAT_MAX = 20_000
 SPLIT_MARK = ".split"                                     # in the notes folder: it has been split
@@ -89,6 +90,8 @@ class Note:
     lasting: bool = False                               # says how the user generally wants things done: may become a rule
     scope: str = ""                                     # rules: the project it holds in, "" everywhere
     outcome: str = ""                                   # decisions: how it turned out, when that is known
+    practice: list[str] = field(default_factory=list)   # requests it should come up for, learned by practice (practice.py)
+    doubt: str = ""                                     # it may be out of date: what the project's code says now (check.py)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -128,6 +131,8 @@ class Note:
             lasting=bool(d.get("lasting")),
             scope=str(d.get("scope") or ""),
             outcome=str(d.get("outcome") or ""),
+            practice=[str(x) for x in d.get("practice") or []],
+            doubt=str(d.get("doubt") or ""),
         )
 
     def link_ids(self) -> list[str]:

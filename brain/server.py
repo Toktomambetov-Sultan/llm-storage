@@ -30,6 +30,8 @@ from .embed import Embedder
 from .llm import LLMError
 from .memory import MemorySystem
 from .embed import ENGLISH_MODEL
+from .check import Checker
+from .practice import Practice
 from .reflect import Reflection
 from .repos import RepoIndex, parse_name
 from .sleep import AutoSleep
@@ -62,13 +64,16 @@ def init_state(load_model: bool = True) -> None:
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
     S.reflect = S.bridge.reflect = S.agent.reflect = Reflection(S.memory, S.store, S.importer)
+    S.practice = S.bridge.practice = Practice(S.memory, S.importer)
+    S.practice.checker = Checker(S.memory, S.importer, S.practice.data.setdefault("checked", {}))
+    S.bridge.llm_of = S.agent.llm
     # repositories keep the small English models: they are written in English, they hold many times more text,
     # and a change of model means reading and embedding all of them again
     code_ranker = rerank.Reranker(model=rerank.ENGLISH_MODEL) if load_model else None
     S.repos = RepoIndex(Embedder(load_model=load_model, model=ENGLISH_MODEL), lambda: code_ranker)
     S.agent.repos = S.repos
     S.backup = Backup(config.NOTES_DIR)
-    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup, S.reflect)
+    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup, S.reflect, S.practice)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -237,6 +242,7 @@ def delete_chat(cid: str):
     S.agent.forget_chat(cid)
     S.store.delete_chat(cid)
     S.reflect.forget_sources([cid])
+    S.practice.forget_sources([cid])
     return {"ok": True}
 
 
@@ -423,7 +429,7 @@ def edit_note(nid: str, body: NoteIn):
         if not body.content.strip():
             raise HTTPException(400, "The note can't be empty.")
         n.history.append({"at": N.now_iso(), "what": "edited by hand", "before": n.content})
-        n.content = body.content.strip()[:8000]
+        n.content, n.doubt = body.content.strip()[:8000], ""
     if body.title is not None:
         n.title = body.title.strip()[:120] or n.title
     if body.kind is not None:
@@ -458,6 +464,7 @@ def delete_note(nid: str):
 def forget_backup(ids: list[str]) -> dict:
     """The user deleted these notes: take them out of the backup's history as well, and say so if that failed."""
     S.reflect.forget(ids)
+    S.practice.forget(ids)
     try:
         S.backup.forget(ids)
         return {}
@@ -549,6 +556,31 @@ async def reflect_now():
     return r
 
 
+@app.get("/api/memory/practice")
+def practice():
+    """How practice went, today's model calls, and the notes the code speaks against."""
+    return S.practice.view()
+
+
+@app.post("/api/memory/practice")
+async def practise_now():
+    if S.practice.running:
+        raise HTTPException(409, "Practice is running already.")
+    r = await S.practice.run(S.agent.llm(), config.load_settings().memory_model)
+    if r.get("error") and not (r["read"] or r["checked"] or r["learned"]):
+        raise HTTPException(502, r["error"])
+    return r
+
+
+@app.post("/api/memory/notes/{nid}/confirm")
+def confirm_note(nid: str):
+    """The user says a doubted note is still true."""
+    note_or_404(nid)
+    S.practice.checker.confirm(nid)
+    S.practice._save()
+    return get_note(nid)
+
+
 @app.delete("/api/memory/reflection/gaps/{gid}")
 def drop_gap(gid: str):
     if not S.reflect.drop_gap(gid):
@@ -570,6 +602,7 @@ def reset_memory():
     S.memory.reset()
     S.backup.erase()
     S.reflect.erase()
+    S.practice.erase()
     S.importer.state = {"conversations": {}}      # nothing imported is left, so all of it can come back
     S.importer._save_state()
     return {"ok": True}
@@ -611,6 +644,7 @@ def import_forget(body: ImportIn):
         keys = body.keys if body.keys is not None else list(S.importer.state["conversations"])
         r = S.importer.forget(body.keys)
         S.reflect.forget_sources(keys)
+        S.practice.forget_sources(keys)
         return {**r, **forget_backup(r.pop("ids"))}
     except RuntimeError:
         raise HTTPException(409, "Stop the import first.") from None

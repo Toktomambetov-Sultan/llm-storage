@@ -68,6 +68,7 @@ class Conversation:
     title: str
     turns: list[Turn] = field(default_factory=list)
     source: str = ""              # the file it was read from
+    cwd: str = ""                 # Claude Code: the folder the session started in
 
     @property
     def started(self) -> str:
@@ -171,7 +172,7 @@ def parse_claude_code(path: Path) -> Conversation | None:
     if not turns or is_scratch(cwd):
         return None
     title = custom or ai or " ".join(turns[0].user.split()[:10])
-    return Conversation(f"cc:{sid}", "claude-code", project_name(cwd), title[:120], turns, str(path))
+    return Conversation(f"cc:{sid}", "claude-code", project_name(cwd), title[:120], turns, str(path), cwd)
 
 
 def parse_claude_ai(data) -> list[Conversation]:

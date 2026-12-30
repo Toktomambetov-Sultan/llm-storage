@@ -22,6 +22,8 @@ answers from those.
   between boxes" comes up for "make a dashboard". See [When a memory matters](#when-a-memory-matters).
 - **Self-reflection:** with every deep sleep Brain looks back at how its notes did, weakens those that
   misled, and turns your corrections into rules that new sessions start with.
+- **Practice in idle time:** Brain rehearses with your past requests so that the right note comes to mind, and
+  compares notes about a project with its code. See [Practice](#practice-and-checking-notes).
 - **Metrics:** every turn records the tokens sent, the size the whole conversation would have
   been, latency, cost, and what was recalled and written. Compare memory-on chats with
   memory-off chats (the baseline) on the Metrics page.
@@ -215,7 +217,7 @@ Measured on a laptop with made-up notes of a real size, without the re-ranker (i
 ## When a memory matters
 
 A search finds what is alike. "Leave space between boxes" is not like "make a dashboard", so a search
-misses it. Brain has three more ways:
+misses it. Brain has four more ways:
 
 1. **Rules** are always given (see above).
 2. **Situations.** When a note is written, the memory model also names up to 6 situations in which it
@@ -224,15 +226,48 @@ misses it. Brain has three more ways:
 3. **The moment of action.** When a session opens a page, looks at a test, runs `git status` and so on, the
    hook brings up what matters for that kind of work, once per session. It arrives with the result of that
    step, so it helps the next one.
+4. **A second thought.** While Claude starts on a prompt, the memory model reads the list of your preferences and
+   the project's nearest notes, and thinks through which ones matter for the whole job. What it finds (at most 4
+   notes) arrives with the next tool call, about 5 seconds later. It needs the hook: Brain's own chat does not
+   wait for it, and a session that answers without using a tool does not get it.
 
 Text that speaks of acting without asking never comes up this way, and all of it is marked as preference,
 not permission. Older decisions come with their reason and outcome; where two disagree, Claude is told to ask.
 
-Measured on a real memory of 900 notes. Of 30 general requests that one particular note should have shaped,
-the hook brought that note for 5 (before: none). Of 17 real corrections that an older note could have
-prevented, 3 (before: none). What came up was of use in 86 of 97 cases, judged by a model, and 1 of 25
-off-topic prompts got something it did not need. So this helps, and it is still far from always. A prompt
-takes 0.4 s (median), a tool call about 10 ms.
+Measured on a copy of a real memory of 900 notes. Did the one note that should shape the request arrive?
+
+| | at the prompt, before practice | at the prompt, after one round of practice | with the second thought |
+|---|---|---|---|
+| 30 short general requests, written by hand | 6 | 6 | 23 |
+| 30 new requests about preferences, written by a model | 18 | 25 | 28 |
+| 15 new requests about earlier decisions, written by a model | 12 | 11 | 14 |
+| 18 real prompts that were corrected afterwards | 1 | 1 | 2 |
+
+Of 25 off-topic prompts, 5 got something. Five of the seven missed requests in the first row want a note about
+pushing without asking. Such notes are held back on purpose, unless you made it a rule for the project. The last
+row stays low: most of those "corrections" turned out to be a new wish, which no older note could have told.
+
+## Practice and checking notes
+
+Once a day, after its automatic deep sleep, Brain uses the idle time (also Memory page → Sleep → *Practise*, or
+`brain practice --now`):
+
+- **Practice.** It reads up to 60 past requests of yours that it has not read, and asks the memory model which
+  preferences matter for each. Where the right note does not come up by itself, the note learns that request. For
+  each preference it also imagines requests, once. One conversation in four is put aside as a test and never
+  practised. If a round makes the test worse, what it learned is taken back.
+- **Are notes still true?** For projects you worked on in Claude Code, it looks up the files and names a note
+  mentions with git's read commands. Only if something is gone or changed does the memory model read the note and
+  the findings, and a note must fail twice, the second time with the model on its side. It is then marked "may be
+  out of date" with what the code says now, for you and for every session that gets it. Its text is never changed.
+  *Still true* on the Memory page takes the mark away for good, unless you edit the note.
+
+Second thoughts, practice and checks together make at most 30 small model calls a day (Settings → Memory; 0 turns
+all three off). A third of them is kept for practice and checks, so on a busy day later prompts get no second
+thought. What is sent to the memory model: your prompt and the titles of notes; for practice, past requests and
+preferences; for checks, the note and a few matching lines of code. Files that hold secrets by name are left out,
+and values that look like keys are removed. In the measurement above, one round made 19 calls in about 3 minutes,
+and the right note came up for 8 of the 20 requests put aside (before: 5).
 
 ## GitHub repositories
 
@@ -343,7 +378,8 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
             redact (secrets are removed on save), linking (links for many notes in one call),
             vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep),
-            reflect (looking back: verdicts, rules, open questions), intuition (the situations a note
+            reflect (looking back: verdicts, rules, open questions), practice (rehearsing with past requests),
+            check (notes against the code), thought (what matters for a whole job), intuition (the situations a note
             matters in), actions (what a tool call says about the work), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/

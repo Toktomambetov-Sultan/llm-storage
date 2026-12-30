@@ -171,7 +171,8 @@ class Agent:
                 until = self.memory.replaced_on(r.note)
                 old = f' replaced_on="{until[:10]}" replaced_by="{r.note.superseded_by}"' if until else ''
                 how = f' outcome="{html.escape(r.note.outcome)}"' if r.note.kind == "decision" and r.note.outcome else ""
-                return f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}"{old}{how}>{r.note.content}</note>'
+                odd = f' probably_outdated="{html.escape(r.note.doubt)}"' if r.note.doubt else ""
+                return f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}"{old}{how}{odd}>{r.note.content}</note>'
             notes = "\n".join(tag(r) for r in recalled)
             block = (f"<recalled_memories today=\"{datetime.now():%Y-%m-%d %A}\">\n"
                      f"{notes or '(nothing related in long-term memory)'}\n</recalled_memories>\n\n")

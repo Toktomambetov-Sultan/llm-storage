@@ -34,7 +34,7 @@ from .linking import batch_links
 from .llm import LinkDecision, NoteDraft, Usage
 from .notes import Note
 from .redact import redact, scrub
-from .store import CHOICE, HABIT, HOWTO, Store
+from .store import CHOICE, HABIT, HOWTO, OWN_CUES, PRACTISED, Store
 
 
 MIN_RECALL_SCORE = 0.12
@@ -201,7 +201,7 @@ class MemorySystem:
                     v = vecs.get(n.id)
                     self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v))
                     self.store.set_file(n.id, *on_disk[n.id])
-                    if n.cues:
+                    if n.cues or n.practice:
                         self.embed_cues(n.id)
             added += len(part) - len(old)
             changed += len(old)
@@ -263,7 +263,7 @@ class MemorySystem:
         with self.store.batch():
             self.store.upsert_note(n, vec, "" if vec is None else self.embedder.name_for(vec))
             self.store.set_file(n.id, st.st_mtime_ns, st.st_size)
-        if n.cues:
+        if n.cues or n.practice:
             self.embed_cues(n.id)
 
     @_locked
@@ -300,18 +300,19 @@ class MemorySystem:
         if query_vec.shape[0] != self.embedder.dim:
             return {}
         out: dict[str, tuple[float, str]] = {}
-        for (nid, text), s in self.store.cue_index(self.embedder.name, self.embedder.dim).search(query_vec, k * 2):
+        for (nid, text), s in self.store.cue_index(self.embedder.name, self.embedder.dim).search(query_vec, k * 2, OWN_CUES):
             if nid not in out and len(out) < k:
                 out[nid] = (s, text)
         return out
 
     def fitting(self, texts: list[str], project: str = "", exclude=(), habits: int = 3, choices: int = 2, howtos: int = 0,
-                stricter: float = 0.0) -> list[Recalled]:
+                stricter: float = 0.0, own_choices: bool = False) -> list[Recalled]:
         """Notes that matter in this situation although the words don't show it. Searched apart from the rest, for
         among hundreds of facts about a topic a preference never comes first:
           habits   how the user generally wants things done, wherever it was said
           choices  what they decided before in a similar case, in this project (without one: anywhere, if closer)
-          howtos   how something is done in this project"""
+          howtos   how something is done in this project
+        own_choices: no decision of another project, not even one that is said to hold for all work"""
         limits = self.embedder.situation_thresholds
         texts = [t for t in texts if t.strip()]
         if not limits or not texts:
@@ -326,7 +327,7 @@ class MemorySystem:
             for v in vecs:
                 if v.shape[0] != ix.dim:                       # the model became ready just now
                     return []
-                for (nid, cue), s in ix.search(v, 40, [group]):
+                for (nid, cue), s in ix.search(v, 120, [HABIT, PRACTISED] if group == HABIT else [group]):
                     if s >= least + stricter and s > best.get(nid, (0.0, ""))[0]:
                         best[nid] = (s, cue)
             for nid, (s, cue) in sorted(best.items(), key=lambda x: -x[1][0]):
@@ -334,6 +335,8 @@ class MemorySystem:
                 if not n or n.superseded_by or intuition.PERMISSION.search(f"{n.title}. {n.content}"):
                     continue
                 if group != HABIT and project and self.source_of(n) not in (project, f"Troubleshooting · {project}"):
+                    continue
+                if own_choices and n.kind == "decision" and self.source_of(n) != project:
                     continue
                 seen.add(nid)
                 out.append(Recalled(n, s, via="situation", path=[nid], cue=cue, fit=s))
@@ -746,6 +749,7 @@ class MemorySystem:
         keep, drop = (a, b) if (rule[0], a.strength) >= (rule[1], b.strength) else (b, a)
         if drop.cues:
             keep.cues = N.clean_cues((keep.cues or []) + drop.cues)
+        keep.practice = list(dict.fromkeys(keep.practice + drop.practice))[:N.PRACTICE_MAX]
         keep.strength = min(3.0, keep.strength + drop.strength * 0.5)
         keep.keywords = list(dict.fromkeys(keep.keywords + drop.keywords))[:10]
         keep.tags = list(dict.fromkeys(keep.tags + drop.tags))[:6]

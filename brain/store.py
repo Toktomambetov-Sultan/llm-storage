@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS fts_rows(id TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWI
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, mtime INTEGER, size INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS compared(id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, model TEXT, dim INTEGER, vec BLOB);
-CREATE TABLE IF NOT EXISTS cues(id TEXT, text TEXT, model TEXT, dim INTEGER, vec BLOB, PRIMARY KEY(id, text)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS cues(id TEXT, text TEXT, model TEXT, dim INTEGER, vec BLOB,
+  practised INTEGER DEFAULT 0, PRIMARY KEY(id, text)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS links(src TEXT, dst TEXT, why TEXT, weight REAL, made_by TEXT, PRIMARY KEY(src, dst));
 CREATE INDEX IF NOT EXISTS links_dst ON links(dst);
 CREATE TABLE IF NOT EXISTS chats(
@@ -58,10 +59,15 @@ UNCUED = "superseded_by='' AND kind!='rule' AND json_extract(data, '$.cues') IS 
 FTS_BUDGET = 50_000
 
 
-HABIT, CHOICE, HOWTO = 1, 2, 3           # groups of situations, searched apart (memory.fitting)
+# groups of situations, searched apart (memory.fitting). PRACTISED: requests learned by practice, for how the user
+# wants things done; IDLE: practised ones of a note that no longer says that
+HABIT, CHOICE, HOWTO, PRACTISED, IDLE = 1, 2, 3, 4, 5
+OWN_CUES = [0, HABIT, CHOICE, HOWTO]
 
 
-def cue_group(kind: str, lasting: bool) -> int:
+def cue_group(kind: str, lasting: bool, practised: bool = False) -> int:
+    if practised:
+        return PRACTISED if lasting and kind != "rule" else IDLE
     return 0 if kind == "rule" else HABIT if lasting else CHOICE if kind == "decision" else HOWTO if kind == "procedural" else 0
 
 
@@ -130,6 +136,8 @@ class Store:
                 self.db.execute("ALTER TABLE notes ADD COLUMN source TEXT")
                 for (nid,) in self.db.execute("SELECT id FROM notes").fetchall():
                     self.db.execute("UPDATE notes SET source=? WHERE id=?", (source_of(self.get_note(nid)), nid))
+            if "practised" not in [r["name"] for r in self.db.execute("PRAGMA table_info(cues)")]:
+                self.db.execute("ALTER TABLE cues ADD COLUMN practised INTEGER DEFAULT 0")
             if not self.db.execute("SELECT 1 FROM fts_rows LIMIT 1").fetchone():
                 self.db.execute("INSERT OR REPLACE INTO fts_rows SELECT id, rowid FROM notes_fts")
             for col in ("created", "last_accessed", "source"):
@@ -195,21 +203,23 @@ class Store:
                 self.db.execute("INSERT OR REPLACE INTO fts_rows VALUES(?,?)", (n.id, row))
             if vec is not None:
                 self.set_vector(n.id, vec, model)
-            self._put_cues(n.id, n.cues or [])
-            for t in n.cues or [] if self._cues else []:
-                self._cues[1].regroup((n.id, t), cue_group(n.kind, n.lasting))
+            texts = {**dict.fromkeys(n.practice, True), **dict.fromkeys(n.cues or [], False)}      # text -> learned by practice
+            self._put_cues(n.id, texts)
+            for t, practised in texts.items() if self._cues else []:
+                self._cues[1].regroup((n.id, t), cue_group(n.kind, n.lasting, practised))
             self.db.execute("DELETE FROM links WHERE src=?", (n.id,))
             self.db.executemany("INSERT OR REPLACE INTO links VALUES(?,?,?,?,?)",
                                 [(n.id, l.id, l.why, l.weight, l.by) for l in n.links])
 
-    def _put_cues(self, note_id: str, texts: list[str]) -> None:
+    def _put_cues(self, note_id: str, texts: dict[str, bool]) -> None:
         """The situations of a note. New ones get their vector from set_cue_vectors()."""
-        have = {r[0] for r in self.db.execute("SELECT text FROM cues WHERE id=?", (note_id,))}
-        for t in have - set(texts):
+        have = {r[0]: bool(r[1]) for r in self.db.execute("SELECT text, practised FROM cues WHERE id=?", (note_id,))}
+        for t in have.keys() - texts.keys():
             self.db.execute("DELETE FROM cues WHERE id=? AND text=?", (note_id, t))
             if self._cues:
                 self._cues[1].remove((note_id, t))
-        self.db.executemany("INSERT INTO cues(id, text, model, dim) VALUES(?,?,'',0)", [(note_id, t) for t in texts if t not in have])
+        self.db.executemany("INSERT INTO cues(id, text, model, dim, practised) VALUES(?,?,'',0,?)", [(note_id, t, p) for t, p in texts.items() if t not in have])
+        self.db.executemany("UPDATE cues SET practised=? WHERE id=? AND text=?", [(p, note_id, t) for t, p in texts.items() if have.get(t, p) != p])
 
     def cues_missing_vectors(self, model: str, dim: int, note_id: str | None = None) -> list[tuple[str, str]]:
         one, args = (" AND id=?", (note_id,)) if note_id else ("", ())
@@ -221,19 +231,19 @@ class Store:
                 v, dim = np.asarray(v, dtype=np.float32), int(v.shape[0])
                 cur = self.db.execute("UPDATE cues SET model=?, dim=?, vec=? WHERE id=? AND text=?", (model, dim, v.tobytes(), nid, text))
                 if cur.rowcount and self._cues and self._cues[0] == (model, dim):
-                    r = self.db.execute("SELECT kind, json_extract(data, '$.lasting') FROM notes WHERE id=?", (nid,)).fetchone()
-                    self._cues[1].put((nid, text), v, cue_group(r[0], bool(r[1])) if r else 0)
+                    r = self.db.execute("SELECT n.kind, json_extract(n.data, '$.lasting'), c.practised FROM notes n JOIN cues c ON c.id=n.id WHERE n.id=? AND c.text=?", (nid, text)).fetchone()
+                    self._cues[1].put((nid, text), v, cue_group(r[0], bool(r[1]), bool(r[2])) if r else 0)
 
     def cue_index(self, model: str, dim: int) -> VectorIndex:
         """The vectors of the situations, in memory, like index()."""
         with self.lock:
             if not self._cues or self._cues[0] != (model, dim):
-                rows = self.db.execute("SELECT c.id, c.text, c.vec, n.kind, json_extract(n.data, '$.lasting') FROM cues c JOIN notes n ON n.id=c.id "
+                rows = self.db.execute("SELECT c.id, c.text, c.vec, n.kind, json_extract(n.data, '$.lasting'), c.practised FROM cues c JOIN notes n ON n.id=c.id "
                                        "WHERE c.model=? AND c.dim=?", (model, dim)).fetchall()
                 ix = VectorIndex(dim, len(rows) + len(rows) // 20 + 256)
                 if rows:
                     ix.put_many([(r[0], r[1]) for r in rows], np.frombuffer(b"".join(r[2] for r in rows), dtype=np.float32).reshape(-1, dim),
-                                [cue_group(r[3], bool(r[4])) for r in rows])
+                                [cue_group(r[3], bool(r[4]), bool(r[5])) for r in rows])
                 self._cues = ((model, dim), ix)
             return self._cues[1]
 
@@ -259,7 +269,7 @@ class Store:
     def delete_note(self, note_id: str) -> None:
         with self.batch():
             self._drop_words(note_id)
-            self._put_cues(note_id, [])
+            self._put_cues(note_id, {})
             for t, c in (("notes", "id"), ("vectors", "id"), ("compared", "id"), ("files", "id"), ("links", "src"), ("links", "dst")):
                 self.db.execute(f"DELETE FROM {t} WHERE {c}=?", (note_id,))
             if self._index:
