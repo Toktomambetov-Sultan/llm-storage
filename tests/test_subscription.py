@@ -176,3 +176,42 @@ def test_claude_code_gets_the_search_tool_and_nothing_else(sub):
     off = c.post("/api/chats", json={"memory_on": False}).json()["id"]
     send(c, off, "Where do I live?")
     assert "--allowedTools" not in [x["args"] for x in calls() if "stream-json" in x["args"]][-1]
+
+
+def test_a_login_check_does_not_look_like_being_signed_out(monkeypatch):
+    """The page asks for the status all the time; a message sent during a check was answered by the demo engine."""
+    import subprocess
+    import threading
+    from types import SimpleNamespace as NS
+
+    from brain import claude_code
+    info, seen = claude_code.SubscriptionInfo(), []
+    monkeypatch.setattr(claude_code, "find_claude", lambda: "claude")
+    ok = NS(stdout='{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}')
+
+    def slow(*a, **kw):
+        time.sleep(0.3)
+        return ok
+
+    def ask():
+        t = time.time()
+        seen.append((info.refresh().available, time.time() - t))
+
+    def both():
+        seen.clear()
+        ts = [threading.Thread(target=ask) for _ in range(3)]
+        [t.start() for t in ts], [t.join() for t in ts]
+        return sorted(seen, key=lambda x: x[1])
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    assert all(a for a, _ in both()), "the first time they wait for the check"
+    info.checked = 1.0                                 # a minute later
+    again = both()
+    assert all(a for a, _ in again) and again[0][1] < 0.2, "now they go on with what was known"
+
+    def broken(*a, **kw):
+        raise subprocess.TimeoutExpired("claude", 20)
+    monkeypatch.setattr(subprocess, "run", broken)
+    assert info.refresh(force=True).available and "Couldn't check" in info.error
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: NS(stdout='{"loggedIn": false}'))
+    assert not info.refresh(force=True).available and "isn't signed in" in info.error

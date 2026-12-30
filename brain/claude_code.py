@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import AsyncIterator
@@ -55,28 +56,40 @@ class SubscriptionInfo:
         self.plan = ""
         self.checked = 0.0
         self.error = ""
+        self.lock = threading.Lock()
 
     def refresh(self, force: bool = False) -> "SubscriptionInfo":
+        """The check takes about a second. Meanwhile others go on with what was known: taking the user for signed
+        out would let the demo engine answer them. Only before the first check do they wait."""
         if not force and time.time() - self.checked < 60:
             return self
-        self.checked = time.time()
-        self.exe = find_claude()
-        self.logged_in, self.plan, self.error = False, "", ""
-        if not self.exe:
-            self.error = "Claude Code isn't installed (the `claude` command wasn't found)."
+        if not self.lock.acquire(blocking=force or not self.checked):
             return self
+        try:
+            if force or time.time() - self.checked >= 60:       # else another caller did it while this one waited
+                self._check()
+                self.checked = time.time()
+        finally:
+            self.lock.release()
+        return self
+
+    def _check(self) -> None:
+        exe = find_claude()
+        if not exe:
+            self.exe, self.logged_in, self.plan = None, False, ""
+            self.error = "Claude Code isn't installed (the `claude` command wasn't found)."
+            return
         import subprocess
         try:
-            r = subprocess.run([self.exe, "auth", "status"], capture_output=True, text=True, timeout=20,
+            r = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, timeout=20,
                                encoding="utf-8", errors="replace")
             d = json.loads(r.stdout or "{}")
             self.logged_in = bool(d.get("loggedIn")) and d.get("authMethod") == "claude.ai"
             self.plan = d.get("subscriptionType") or ""
-            if not self.logged_in:
-                self.error = "Claude Code isn't signed in with a Claude subscription. Run `claude` and sign in."
+            self.error = "" if self.logged_in else "Claude Code isn't signed in with a Claude subscription. Run `claude` and sign in."
         except (OSError, ValueError, subprocess.SubprocessError) as e:
-            self.error = f"Couldn't check Claude Code's login: {e}"
-        return self
+            self.error = f"Couldn't check Claude Code's login: {e}"      # says nothing about the login: what was known stays
+        self.exe = exe
 
     @property
     def available(self) -> bool:
