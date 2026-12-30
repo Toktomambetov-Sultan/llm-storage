@@ -2,7 +2,8 @@
    PICTURE the chat as a clean conversation; a memory inspector beside it that shows what the
            agent recalled and wrote, so memory is never a black box
    COLOUR white workspace, neutral sidebar, ink near-black, indigo accent;
-          memory kinds: episodic = amber, semantic = indigo, procedural = teal
+          memory kinds: episodic = amber, semantic = indigo, procedural = teal,
+          decision = plum, rule = ink
    LAYOUT 232px sidebar | content | 340px inspector; under 1100px the inspector overlays,
           under 860px the sidebar becomes a drawer */
 
@@ -17,6 +18,7 @@
   --work: #23873f; --work-bg: #e6f5ea;
   --bad: #cd2b31; --bad-bg: #fdecec;
   --epi: #b7650b; --epi-bg: #fdf1e1; --sem: #5b5bd6; --sem-bg: #efeffd; --pro: #0f7f78; --pro-bg: #e2f4f2;
+  --dec: #9d174d; --dec-bg: #fbe9f1; --rul: #34343f; --rul-bg: #e4e4ea;
   --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17;
   --code: #f6f6f8;
   --shadow: 0 1px 2px rgba(16,16,24,.05), 0 4px 16px rgba(16,16,24,.06);
@@ -36,6 +38,7 @@
   --work: #5cc277; --work-bg: #13301c;
   --bad: #ff7b7f; --bad-bg: #3a1618;
   --epi: #f0a64a; --epi-bg: #33230f; --sem: #8b8cf8; --sem-bg: #23234a; --pro: #4fc7bd; --pro-bg: #10302d;
+  --dec: #d65a9c; --dec-bg: #38152a; --rul: #dedee8; --rul-bg: #34343e;
   --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23;
   --code: #1a1a1f;
   --shadow: 0 1px 2px rgba(0,0,0,.4), 0 6px 20px rgba(0,0,0,.35);
@@ -90,6 +93,8 @@ button.chip:hover { border-color: var(--line-2); }
 .kind.episodic { color: var(--epi); background: var(--epi-bg); }
 .kind.semantic { color: var(--sem); background: var(--sem-bg); }
 .kind.procedural { color: var(--pro); background: var(--pro-bg); }
+.kind.decision { color: var(--dec); background: var(--dec-bg); }
+.kind.rule { color: var(--rul); background: var(--rul-bg); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); display: inline-block; }
 .dot.run { background: var(--accent); animation: pulse 1.2s infinite var(--ease); }
 .dot.mem { background: var(--pro); animation: pulse 1.6s infinite var(--ease); }
@@ -600,12 +605,17 @@ a.rhit { text-decoration: none; }
 .reflect > summary .grow { flex: 1 1 200px; }
 .reflect > summary .fold { transition: transform .2s; }
 .reflect[open] > summary .fold { transform: rotate(180deg); }
-#m-reflect-body { display: flex; flex-direction: column; gap: 18px; padding: 4px 14px 14px; }
-#m-reflect-body h4 { margin: 0 0 8px; }
-#m-reflect-body p { margin: 0 0 8px; }
+.reflect-body { display: flex; flex-direction: column; gap: 18px; padding: 4px 14px 14px; }
+.reflect-body h4 { margin: 0 0 8px; }
+.reflect-body p { margin: 0 0 8px; }
 .rf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
 .rf-lesson { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; height: auto; padding: 10px 12px; text-align: left; white-space: normal; font-weight: 400; }
-.rf-lesson .chip { margin-top: auto; }
+.rf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.rule-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 10px; }
+.rule-form .grow { flex: 1 1 260px; }
+.rule-form select { max-width: 220px; height: 36px; }
+.nv-cues { display: flex; flex-wrap: wrap; gap: 8px 6px; }
+.field[hidden] { display: none; }
 .rf-gap { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
 .rf-gap > button { flex: none; }
 .rf-entry { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }

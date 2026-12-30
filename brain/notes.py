@@ -21,7 +21,10 @@ from pathlib import Path
 
 import yaml
 
-KINDS = ("episodic", "semantic", "procedural")
+# decision: a choice that was made, and why. rule: how the user wants things done, given to every session
+# it applies to. A model never makes a rule out of one message: see reflect.py.
+KINDS = ("episodic", "semantic", "procedural", "decision", "rule")
+CUES_MAX = 6
 ID_RE = re.compile(r"^n-[0-9]{8}-[0-9a-f]{6,16}$")      # 6 characters until 2026-12-30, 8 since
 FLAT_MAX = 20_000
 SPLIT_MARK = ".split"                                     # in the notes folder: it has been split
@@ -55,6 +58,12 @@ def link_origin(why: str) -> str:
     return "model"
 
 
+def clean_cues(cues: list) -> list[str]:
+    """Short, without repeats, at most CUES_MAX."""
+    out = dict.fromkeys(" ".join(str(c).split())[:120].strip(" .") for c in cues)
+    return [c for c in out if c][:CUES_MAX]
+
+
 @dataclass
 class Note:
     id: str
@@ -76,6 +85,10 @@ class Note:
     valid_until: str = ""                               # when a newer note replaced this fact
     history: list[dict] = field(default_factory=list)   # evolution log: {at, what}
     origin: dict = field(default_factory=dict)          # imported notes: {app, project, conversation, key, date}
+    cues: list[str] | None = None                       # situations in which the note matters; None: not thought about yet
+    lasting: bool = False                               # says how the user generally wants things done: may become a rule
+    scope: str = ""                                     # rules: the project it holds in, "" everywhere
+    outcome: str = ""                                   # decisions: how it turned out, when that is known
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -111,6 +124,10 @@ class Note:
             valid_until=str(d.get("valid_until") or ""),
             history=list(d.get("history") or []),
             origin=dict(d.get("origin") or {}) if isinstance(d.get("origin"), dict) else {},
+            cues=clean_cues(d["cues"]) if isinstance(d.get("cues"), list) else None,
+            lasting=bool(d.get("lasting")),
+            scope=str(d.get("scope") or ""),
+            outcome=str(d.get("outcome") or ""),
         )
 
     def link_ids(self) -> list[str]:

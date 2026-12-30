@@ -1,4 +1,4 @@
-// How it works: the neural hero, chapter nav, and twelve animated scenes. Each scene builds its
+// How it works: the neural hero, chapter nav, and fourteen animated scenes. Each scene builds its
 // stage from scratch and plays a timeline (Web Animations API) when it scrolls into view;
 // Replay restarts it. Leaving the view cancels a running timeline. Reduced motion: every
 // scene jumps straight to its final state.
@@ -402,7 +402,40 @@ scenes.recall = async (K, st) => {
   await K.type(ans, 'Pixel gets scared in storms. Keep him inside; he likes to hide under the bed.', 50);
 };
 
-// 7. Forgetting curve with a time slider
+// 7. Not alike, but the note knows the situation: it comes up
+scenes.fit = async (K, st) => {
+  K.el('lbl', 'You ask', 5, 5, { center: false });
+  K.el('lbl', 'Long-term memory', 52, 5, { center: false });
+  const ask = K.el('card', '<span class="t">Make me a sales dashboard</span>', 5, 14, { center: false, w: 34, hidden: true });
+  const note = K.el('card', '<div class="row"><span class="kind procedural">procedural</span><span class="t">Leave space between boxes</span></div>', 52, 14, { center: false, w: 43 });
+  await K.show(ask, { d: 400 });
+  await K.wait(400);
+  const far = K.line(39, 20, 52, 20, { draw: true, color: '#d9534f', w: 2.5 });
+  await K.drawLine(far, 400);
+  const no = K.el('judge', 'Not alike', 45.5, 31, { hidden: true });
+  await K.show(no, { d: 250 });
+  await K.wait(900);
+  far.style.opacity = .25;
+  await K.hide(no, { d: 250 });
+  // the situations the note was given when it was written
+  const when = K.el('lbl', 'Comes to mind when you…', 52, 33, { center: false, hidden: true });
+  await K.show(when, { d: 250 });
+  const cues = [['design a poster', 40], ['make a dashboard', 49], ['lay out a web page', 58]].map(([t, y]) => K.el('chip kw', t, 52, y, { center: false, hidden: true }));
+  for (const c of cues) await K.pop(c, { d: 260 });
+  await K.wait(300);
+  await K.drawLine(K.line(22, 25, 22, 52, { draw: true, color: '#a5a6ff', w: 2.5 }), 300);
+  await K.drawLine(K.line(22, 52, 52, 52, { draw: true, color: '#a5a6ff', w: 2.5 }), 400);
+  cues[1].style.boxShadow = '0 0 0 2px var(--accent)';
+  note.style.borderColor = 'var(--accent)';
+  await K.anim(note, [{ transform: 'scale(1)' }, { transform: 'scale(1.05)' }, { transform: 'scale(1)' }], { d: 450 });
+  const dec = K.el('card', '<div class="row"><span class="kind decision">decision</span><span class="t">Sidebar, not tabs</span></div><div class="c">Tabs hid the filters. Worked out.</div>', 52, 68, { center: false, w: 43, hidden: true });
+  await K.show(dec, { d: 400 });
+  await K.wait(300);
+  const end = K.el('judge', 'Both come up with your request', 24, 77, { hidden: true });
+  await K.show(end, { d: 400 });
+};
+
+// 8. Forgetting curve with a time slider
 scenes.forget = async (K, st) => {
   const X0 = 9, X1 = 94, Y0 = 10, Y1 = 58, DAYS = 90;
   const sx = d => X0 + (d / DAYS) * (X1 - X0);
@@ -462,7 +495,7 @@ scenes.forget = async (K, st) => {
   }
 };
 
-// 8. Sleep: merge, turn events into a fact, let go
+// 9. Sleep: merge, turn events into a fact, let go
 scenes.sleep = async (K, st) => {
   st.classList.remove('dark');
   const dup = [['Likes coffee', 8, 12], ['Loves coffee', 11, 30], ['Drinks coffee every morning', 14, 48]].map(([t, x, y]) =>
@@ -504,7 +537,7 @@ scenes.sleep = async (K, st) => {
   await K.show(m, { d: 400 });
 };
 
-// 9. Looking back: the same correction twice becomes a lesson; the note that misled gets weaker
+// 10. Looking back: the same correction twice becomes a rule; the note that misled gets weaker
 scenes.reflect = async (K, st) => {
   K.el('lbl', 'What happened', 5, 5, { center: false });
   K.el('lbl', 'What Brain takes from it', 58, 5, { center: false });
@@ -516,7 +549,7 @@ scenes.reflect = async (K, st) => {
   await Promise.all([20, 40].map((y, i) => K.drawLine(K.line(41, y, 50, y, { draw: true, color: '#a5a6ff', w: 2.5 }), 300 + i * 80)));
   await K.drawLine(K.line(50, 20, 50, 40, { draw: true, color: '#a5a6ff', w: 2.5 }), 250);
   await K.drawLine(K.line(50, 30, 58, 30, { draw: true, color: '#a5a6ff', w: 2.5 }), 200);
-  const lesson = K.el('card', '<div class="row"><span class="kind procedural">lesson</span><span class="t">Push after each change</span></div>', 58, 23, { center: false, w: 37, hidden: true });
+  const lesson = K.el('card', '<div class="row"><span class="kind rule">rule</span><span class="t">Push after each change</span></div>', 58, 23, { center: false, w: 37, hidden: true });
   await K.pop(lesson, { d: 450 });
   await K.wait(500);
   await K.drawLine(K.line(41, 60, 58, 60, { draw: true, color: '#d9534f', w: 2.5 }), 350);
@@ -529,7 +562,7 @@ scenes.reflect = async (K, st) => {
   await K.show(next, { d: 450 });
 };
 
-// 10. Three sources, one filter: what was said becomes notes
+// 11. Three sources, one filter: what was said becomes notes
 scenes.sources = async (K, st) => {
   const src = [['This chat', 'after every reply', 13], ['Claude Code', 'when a session goes quiet', 38], ['claude.ai', 'from your export', 63]].map(([t, c, y]) =>
     K.el('card', `<span class="t">${t}</span><span class="c">${c}</span>`, 4, y, { center: false, w: 27 }));
@@ -572,7 +605,7 @@ scenes.sources = async (K, st) => {
   await K.show(verdict, { d: 400 });
 };
 
-// 11. A Claude Code prompt gets the notes that fit, and only those
+// 12. A Claude Code prompt gets the notes that fit, and only those
 scenes.agents = async (K, st) => {
   const term = K.el('term', '<div class="term-top"><i></i><i></i><i></i><span>Claude Code</span></div>', 4, 7, { center: false, w: 45, style: { height: '86%' } });
   const line = (cls, html = '') => { const d = document.createElement('div'); d.className = 'tl ' + cls; d.innerHTML = html; term.appendChild(d); return d; };
@@ -607,7 +640,7 @@ scenes.agents = async (K, st) => {
   await K.show(tools, { d: 400 });
 };
 
-// 12. Three branches, mostly the same lines: only new ones go into the library
+// 13. Three branches, mostly the same lines: only new ones go into the library
 scenes.repos = async (K, st) => {
   const COLS = [['main', 4, 0], ['fix/refunds', 26, 1], ['feat/vouchers', 48, 2]], LEN = [82, 60, 74, 48, 68, 78, 56];
   const y = i => 25 + i * 5.6;
@@ -645,7 +678,7 @@ scenes.repos = async (K, st) => {
   await K.show(hit, { d: 450 });
 };
 
-// 13. Illustrative chart: tokens per reply with and without memory
+// 14. Illustrative chart: tokens per reply with and without memory
 scenes.measure = async (K, st) => {
   const X0 = 11, X1 = 92, Y0 = 16, Y1 = 80, T = 60, MAX = 25000;
   const sx = t => X0 + ((t - 1) / (T - 1)) * (X1 - X0);

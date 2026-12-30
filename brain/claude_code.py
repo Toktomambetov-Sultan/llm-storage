@@ -21,7 +21,7 @@ from typing import AsyncIterator
 from pydantic import BaseModel, ValidationError
 
 from . import config
-from .llm import (EXTRACT_PROMPT, LINK_PROMPT, Extraction, LinkDecision, LLMError, NoteDraft, StreamEvent,
+from .llm import (CUE_PARTS, EXTRACT_PROMPT, LINK_PROMPT, Extraction, LinkDecision, LLMError, NoteDraft, StreamEvent,
                   Usage, _fmt_note)
 
 ANSWER_TIMEOUT = 15 * 60
@@ -235,7 +235,7 @@ class ClaudeCodeLLM:
     async def extract_notes(self, user: str, assistant: str, known: list, model: str) -> tuple[list[NoteDraft], Usage]:
         from datetime import datetime
         prompt = EXTRACT_PROMPT.format(
-            today=datetime.now().strftime("%A %d %B %Y"),
+            **CUE_PARTS, today=datetime.now().strftime("%A %d %B %Y"),
             known="\n\n".join(_fmt_note(n) for n in known) or "(none)",
             user=user, assistant=assistant[:6000])
         out, u = await self._structured(prompt, Extraction, model)

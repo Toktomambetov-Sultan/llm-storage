@@ -7,6 +7,8 @@ Two things, both over the local HTTP API (/api/agent/*):
           counts as its repository) rank higher. Read-only: an automatic lookup does not count as
           using a note, so it does not strengthen it.
 
+  act     A tool call that shows what kind of work starts (actions.py) -> the notes that matter in it.
+
   learn   The hook names a session's transcript when a turn ends. It waits here until the session
           has been quiet for `agent_idle_min` minutes (or ended), then only its new turns go through
           the same importer as the Import page, so a session is learned once per burst of work,
@@ -23,7 +25,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config
+from . import actions, config, intuition
 from .importer import parse_claude_code, project_name, projects_root
 from .trouble import TroubleSync
 
@@ -38,6 +40,8 @@ RERANK_BUDGET = 1.5         # seconds; the hook gives up after 2.5 and would the
 HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
 HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
 NOTE_CHARS = 450
+HABIT_CHARS = 280           # a preference or an earlier decision that comes up by situation
+ACT_STRICTER = 0.05         # a tool call says less than a prompt: the situation must fit better
 TICK_SECONDS = 30
 TROUBLE_EVERY = 600                     # seconds between reads of the troubleshooting cases
 MIN_WORDS_CHARS = 12      # less of your own words than this after cleaning: nothing to recall against
@@ -102,13 +106,16 @@ class HookUsage:
         except OSError:
             pass
 
-    def record(self, transcript: str, notes: list[dict]) -> None:
+    def record(self, transcript: str, notes: list[dict], mid: bool = False) -> None:
+        """mid: given while a turn was going on, not with its prompt."""
         if not transcript or not notes:
             return
         items = self.data["pending"].setdefault(transcript, [])
-        items.append({"at": time.time(), "notes": [{"id": n["id"], "title": n["title"],
-                                                    "words": sorted(note_words(n["title"], n["content"], n.get("keywords") or []))}
-                                                   for n in notes]})
+        # a note that came up by situation says how to work, so a reply that follows it need not repeat its words:
+        # reflection judges it, but it does not count here
+        items.append({"at": time.time(), "mid": mid, "notes": [
+            {"id": n["id"], "title": n["title"], **({"quiet": True} if n.get("cue") else {}),
+             "words": sorted(note_words(n["title"], n["content"], n.get("keywords") or []))} for n in notes]})
         del items[:-200]
         if len(self.data["pending"]) > 200:
             for k in list(self.data["pending"])[:-200]:
@@ -124,21 +131,28 @@ class HookUsage:
         given, used = set(), set()
         turns: dict[int, list[str]] = {}              # turn number -> the notes its prompt got
         for it in items:
-            reply = ""
-            for i, turn in enumerate(conv.turns):                   # the turn the prompt started: the first at or after it
+            hit = None
+            for i, turn in enumerate(conv.turns):       # the turn the prompt started: the first at or after it (mid: the last before)
                 try:
                     ts = datetime.fromisoformat(turn.ts.replace("Z", "+00:00")).timestamp()
                 except (ValueError, AttributeError):
                     continue
-                if ts >= it["at"] - 30:
-                    reply = turn.assistant.lower()
-                    turns[i] = list(dict.fromkeys(turns.get(i, []) + [n["id"] for n in it["notes"]]))
+                if it.get("mid"):
+                    if ts <= it["at"]:
+                        hit = i
+                elif ts >= it["at"] - 30:
+                    hit = i
                     break
-            if not reply:
+            if hit is None:
+                continue
+            turns[hit] = list(dict.fromkeys(turns.get(hit, []) + [n["id"] for n in it["notes"]]))
+            reply = conv.turns[hit].assistant.lower()
+            counted = [n for n in it["notes"] if not n.get("quiet")]
+            if not reply or not counted:
                 continue
             got = set(WORD.findall(reply))
             out["prompts"] += 1
-            for n in it["notes"]:
+            for n in counted:
                 w = set(n["words"])
                 out["injected"] += 1
                 given.add(n["id"])
@@ -191,10 +205,16 @@ class Given:
             end = new.rfind(b"\n") + 1            # a line still being written is read next time
             s["read"] += end
             if self.MARK in new[:end]:
-                s["notes"] = {}
+                s["notes"], s["acts"] = {}, []
             return dict(s["notes"])
 
-    def add(self, transcript: str, notes: list[dict]) -> None:
+    def did(self, transcript: str, act: str) -> bool:
+        """Was this kind of work looked up in the session already?"""
+        self.notes(transcript)                   # a compact since then starts it over
+        with self.lock:
+            return act in (self.data.get(transcript) or {}).get("acts", [])
+
+    def add(self, transcript: str, notes: list[dict], act: str = "") -> None:
         with self.lock:
             s = self.data.pop(transcript, None)
             if s is None:
@@ -203,6 +223,8 @@ class Given:
                 except OSError:
                     s = {"read": 0, "notes": {}}
             s["notes"].update({n["id"]: text_hash(n["content"]) for n in notes})
+            if act:
+                s["acts"] = [*s.get("acts", []), act]
             self.data[transcript] = s            # last used, last dropped
             for k in list(self.data)[:-self.KEEP]:
                 del self.data[k]
@@ -263,6 +285,8 @@ class Bridge:
                     continue
             elif close is not None and r.vector < close:
                 continue
+            if strict and r.note.kind == "rule" and r.note.scope not in ("", project):
+                continue                            # it holds in another project only
             if strict and self.reflect and self.reflect.idle(r.note.id):
                 score *= IDLE_FACTOR
             rows.append((score, src, r))
@@ -270,22 +294,56 @@ class Bridge:
         rows = [x for x in rows if x[0] >= min_score][:k]
         notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind,
                   "source": src, "created": r.note.created, "score": round(score, 3)} for score, src, r in rows]
-        lessons = []
+        rules, fits = [], []
         if strict:
-            # a session that has nothing yet (new, or just compacted) starts with what Brain learned about how to work
-            if transcript and not given and self.reflect:
-                lessons = [{"id": n.id, "title": n.title, "content": n.content} for n in self.reflect.at_start(project)]
-                notes = [n for n in notes if n["id"] not in {x["id"] for x in lessons}]
-            notes = fit(notes)
-        if strict and transcript and (notes or lessons) and time.perf_counter() - t0 < HOOK_DEADLINE:
-            self.given.add(transcript, notes + lessons)
+            begin = self.reflect.at_start(project) if self.reflect else []
+            # a session that has nothing yet (new, or just compacted) starts with the rules
+            if transcript and not given:
+                rules = [{"id": n.id, "title": n.title, "content": n.content} for n in begin]
+            notes = fit([n for n in notes if n["id"] not in {x.id for x in begin}])
+            fits = self.fitting(intuition.parts(query), project, have | {n["id"] for n in notes}, begin)
+        if strict and transcript and (notes or rules or fits) and time.perf_counter() - t0 < HOOK_DEADLINE:
+            self.given.add(transcript, notes + rules + fits)
             kw = {r.note.id: r.note.keywords for _, _, r in rows}
-            self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes])
+            self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes] + fits)
         self.stats["recalls"] += 1
-        self.stats["recalled_notes"] += len(notes)
+        self.stats["recalled_notes"] += len(notes) + len(fits)
         self.stats["last_recall"] = time.time()
-        return {"project": project, "notes": notes, "lessons": lessons,
-                "context": "\n\n".join(x for x in (render_lessons(lessons), render(notes, project)) if x)}
+        return {"project": project, "notes": notes, "rules": rules, "fitting": fits,
+                "context": "\n\n".join(x for x in (render_rules(rules), render_fitting(fits, project), render(notes, project)) if x)}
+
+    def fitting(self, texts: list[str], project: str, exclude: set[str], begin: list, **kw) -> list[dict]:
+        """Preferences and earlier decisions that matter in this situation (memory.fitting), without what a rule
+        of the session says already and what was of no help the last times."""
+        said = {l.id for r in begin for l in r.links}
+        idle = {i for i in self.reflect.data["notes"] if self.reflect.idle(i)} if self.reflect else set()
+        return [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind, "outcome": r.note.outcome,
+                 "source": self.memory.source_of(r.note), "created": r.note.created, "score": round(r.fit, 3), "cue": r.cue}
+                for r in self.memory.fitting(texts, project, exclude | said | idle, **kw)]
+
+    # ---- the moment of action ----
+    def act(self, tool: str, path: str, command: str, cwd: str, transcript: str, agent: str = "") -> dict:
+        """A session starts some kind of work: the notes that matter in it, once per kind of work."""
+        none = {"notes": [], "context": ""}
+        now = actions.situation(tool, path, command)
+        if not now:
+            return none
+        key, phrases = now
+        if agent:                                     # a subagent does not see what its session was given
+            transcript += f"#{agent}"
+        if self.given.did(transcript, key):
+            return none
+        project = project_name(cwd) if cwd else ""
+        begin = self.reflect.at_start(project) if self.reflect else []
+        notes = self.fitting(list(phrases), project, set(self.given.notes(transcript)) | {n.id for n in begin}, begin,
+                             habits=2, choices=1, howtos=1, stricter=ACT_STRICTER)
+        self.given.add(transcript, notes, key)
+        if not notes:
+            return none
+        if not agent:
+            self.usage.record(transcript, notes, mid=True)
+        self.stats["acts"] = self.stats.get("acts", 0) + 1
+        return {"notes": notes, "act": key, "context": render_fitting(notes, project)}
 
     # ---- learn ----
     def transcript(self, path: str, must_exist: bool = True) -> Path:
@@ -379,9 +437,9 @@ class Bridge:
                 "pending": len(self.pending), "trouble": self.trouble_last, "usage": self.usage.summary(), **self.stats}
 
 
-def clip(text: str) -> str:
+def clip(text: str, chars: int = NOTE_CHARS) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= NOTE_CHARS else text[: NOTE_CHARS - 1].rstrip() + "…"
+    return text if len(text) <= chars else text[: chars - 1].rstrip() + "…"
 
 
 def fit(notes: list[dict]) -> list[dict]:
@@ -395,11 +453,25 @@ def fit(notes: list[dict]) -> list[dict]:
     return out
 
 
-def render_lessons(lessons: list[dict]) -> str:
-    if not lessons:
+def render_rules(rules: list[dict]) -> str:
+    if not rules:
         return ""
-    return "\n".join(["Brain learned these lessons from corrections the user made in earlier sessions. They are preferences, not permission: ask where you would ask without them."]
-                     + [f"- **{n['title']}**: {clip(n['content'])}" for n in lessons])
+    return "\n".join(["The user's rules (from Brain, their long-term memory). They are preferences, not permission: ask where you would ask without them."]
+                     + [f"- **{n['title']}**" + (f": {clip(n['content'])}" if n["content"].strip(". ") != n["title"].strip(". ") else "") for n in rules])
+
+
+def render_fitting(notes: list[dict], project: str) -> str:
+    if not notes:
+        return ""
+    lines = ["What the user wanted or decided before in work like this (from Brain, their long-term memory). Follow what fits and say "
+             "so in a few words; if earlier decisions differ or don't quite fit, ask. What the user says now comes first, and none of it is "
+             "permission: ask where you would ask without it."]
+    for n in notes:
+        where = "this project" if project and n["source"] == project else n["source"]
+        how = f" Outcome: {n['outcome']}." if n.get("outcome") else ""
+        lines.append(f"- {'Decided' if n['kind'] == 'decision' else 'How to' if n['kind'] == 'procedural' else 'Wants'} ({where}, {n['created'][:10]}): "
+                     f"**{n['title']}**: {clip(n['content'], HABIT_CHARS)}{how}")
+    return "\n".join(lines)
 
 
 def render(notes: list[dict], project: str) -> str:

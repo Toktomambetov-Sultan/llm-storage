@@ -35,7 +35,7 @@ from pydantic import BaseModel
 from . import config
 from .redact import SECRETS, redact  # noqa: F401 - repos reads SECRETS from here
 from .linking import batch_links
-from .llm import Extraction, LinkDecision, LLMError, NoteDraft, Usage
+from .llm import CUE_PARTS, Extraction, LinkDecision, LLMError, NoteDraft, Usage
 from .notes import Note
 
 CHUNK_CHARS = 24000
@@ -382,9 +382,12 @@ branch or PR status), plans whose outcome isn't shown, and general knowledge any
 worth keeping.
 - Skip what <known_notes> already says.
 - kind: "episodic" for an event at a time, "semantic" for a lasting fact, "procedural" for how to \
-do something or how the user wants things done. keywords: 3-7 specific words; tags: 1-4 broad \
+do something or how the user wants things done, "decision" for {decision}: \
+say what was chosen, over what, why, and how it turned out if that is known. keywords: 3-7 specific words; tags: 1-4 broad \
 categories (the project name is a good one); context: one sentence on what the note is about and \
 why it matters; title: at most 8 words; importance: 0 to 1.
+{cue_rules}
+- lasting: true only if {lasting}.
 
 <known_notes>
 {known}
@@ -674,7 +677,7 @@ class Importer:
         else:
             where = "claude.ai" + (f", in the project {conv.project}" if conv.project != "claude.ai" else "")
         prompt = HISTORY_PROMPT.format(
-            part=i, parts=n, where=where, title=conv.title, today=datetime.now().strftime("%A %d %B %Y"),
+            **CUE_PARTS, part=i, parts=n, where=where, title=conv.title, today=datetime.now().strftime("%A %d %B %Y"),
             known="\n\n".join(f"- {k.title}: {k.content}" for k in known) or "(none)", text=part.text)
         out, u = await llm._structured(prompt, Extraction, model)
         self._usage(u)

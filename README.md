@@ -18,8 +18,10 @@ answers from those.
   spread activation along links (like one thought leading to another), and weight by strength.
 - **Forgetting and sleep:** strength fades with a forgetting curve and grows each time a note
   is recalled. "Sleep" merges duplicates, links close notes and lists faded ones.
+- **Knowing when a memory matters:** every note also has the situations it matters in, so "leave space
+  between boxes" comes up for "make a dashboard". See [When a memory matters](#when-a-memory-matters).
 - **Self-reflection:** with every deep sleep Brain looks back at how its notes did, weakens those that
-  misled, and turns your corrections into lessons new sessions start with.
+  misled, and turns your corrections into rules that new sessions start with.
 - **Metrics:** every turn records the tokens sent, the size the whole conversation would have
   been, latency, cost, and what was recalled and written. Compare memory-on chats with
   memory-off chats (the baseline) on the Metrics page.
@@ -96,16 +98,21 @@ Environment variables:
   corrected something, with what you said next. It acts on its own, nothing waits for approval:
   - a note that helped gets stronger, one that misled gets weaker (its history says why), and one that
     sessions get again and again without using it is offered less;
-  - a correction made twice, or one standing instruction ("always", "from now on"), becomes a *lesson*: a
-    note of its own, for one project or for everywhere. A session's first prompt, and every chat message,
-    comes with up to three that apply. Only words you typed count, not text you pasted. A lesson never
-    grants permission: "without asking", or skipping a check, is dropped, and a habit such as pushing or
-    deleting stays in the project you asked it for;
+  - a note that should have come up but did not is given the situation, so that it does next time;
+  - a correction made in two conversations, or one standing instruction ("always", "from now on"), becomes a
+    *rule*, for one project or for everywhere. So does a way of working that notes from two or more
+    conversations agree on. Only words you typed count, not text you pasted. A learned rule never grants
+    permission: "without asking", or skipping a check, is dropped, and a habit such as pushing or deleting
+    stays in the project you asked it for;
+  - a decision that was followed again is marked with how it turned out;
   - what memory could not answer is listed as an open question until a later note answers it.
 
-  The Memory page shows the lessons, the open questions and a journal of every change. The first reflection
+  The Memory page shows the rules, the open questions and a journal of every change. The first reflection
   also reads corrections from sessions learned earlier. One on its own reads at most 24 exchanges (up to 4
-  model calls), one you start 48 (up to 7). It is off in demo mode, and has a switch in Settings → Memory.
+  model calls), one you start 48 (up to 7), plus one small call per 16 notes that have no situations yet. It is off in demo mode, and has a switch in Settings → Memory.
+- **Rules** (Memory page → Rules, or `brain rule "text" [--project NAME]`): how you want things done, in
+  your words or learned. Every session and chat starts with those that hold there: at most 10, yours first,
+  then its project's. The page marks a rule that does not fit. An agent cannot add one.
 - **Knowledge graph**: force-directed graph of notes and links. The ten most linked notes are always
   named, and notes can be colored by kind, project or topic (press a color to see only its notes).
   Dashed links were made only because two notes read alike; they count half in recall. The notes
@@ -205,6 +212,28 @@ Measured on a laptop with made-up notes of a real size, without the re-ranker (i
 - Above 20,000 notes the notes folder is split into subfolders. Links between notes still work, also in Obsidian.
 - What stays slow is making notes: each new one needs the memory model, and its vector takes about 30 ms.
 
+## When a memory matters
+
+A search finds what is alike. "Leave space between boxes" is not like "make a dashboard", so a search
+misses it. Brain has three more ways:
+
+1. **Rules** are always given (see above).
+2. **Situations.** When a note is written, the memory model also names up to 6 situations in which it
+   matters. A prompt is compared with those, whole and sentence by sentence. Only standing preferences, and
+   decisions made in the same project, come up this way, at most 3 and 2 per prompt.
+3. **The moment of action.** When a session opens a page, looks at a test, runs `git status` and so on, the
+   hook brings up what matters for that kind of work, once per session. It arrives with the result of that
+   step, so it helps the next one.
+
+Text that speaks of acting without asking never comes up this way, and all of it is marked as preference,
+not permission. Older decisions come with their reason and outcome; where two disagree, Claude is told to ask.
+
+Measured on a real memory of 900 notes. Of 30 general requests that one particular note should have shaped,
+the hook brought that note for 5 (before: none). Of 17 real corrections that an older note could have
+prevented, 3 (before: none). What came up was of use in 86 of 97 cases, judged by a model, and 1 of 25
+off-topic prompts got something it did not need. So this helps, and it is still far from always. A prompt
+takes 0.4 s (median), a tool call about 10 ms.
+
 ## GitHub repositories
 
 **Import → GitHub repositories**, or:
@@ -240,7 +269,7 @@ or pull request they are from, and every branch has an overview with its commits
 ## Memory for every Claude Code session
 
 Brain can serve as long-term memory for all your Claude Code sessions: the terminal, VS Code,
-Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook does two things:
+Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook does this:
 
 - **Recall.** With each prompt, Brain adds the few notes that are close to it in meaning to the
   session's context, with notes from the same repository first (numbered slot clones count as their
@@ -252,7 +281,10 @@ Agent SDK apps, and agent platforms built on Claude Code hooks. A small hook doe
   re-ranker is not ready or takes too long, a similarity gate stands in.
   Notes another note replaced are left out, a note is given once per session (again after the session
   is compacted), and the whole addition stays under about 1,600
-  characters. If nothing fits, nothing is added.
+  characters. If nothing fits, nothing is added. Rules, and notes that fit the situation, come on top.
+- **At the moment of action.** After a `Read`, `Edit`, `Write`, `Bash` or `PowerShell` call the hook sends the
+  tool's name, file path and command to Brain on this computer (never file contents or output). Installed
+  Brain's hook before this existed? Run `brain hook install` once more.
 - **Was it used?** When a session is learned, Brain checks whether each reply repeated the notes it
   was given; Metrics shows the share (a rough, free precision signal for the hook). Notes that replies
   drew on get stronger; notes that were not used are not weakened.
@@ -276,6 +308,7 @@ From scripts, skills or other agents:
 
 ```sh
 brain recall "how do we deploy the api?" [--cwd DIR] [-k 5] [--json]
+brain rule "Answer in plain words" [--project NAME]
 brain remember "Staging DB moved to db-2 on 2026-12-20"
 brain learn ~/.claude/projects/<folder>/<session>.jsonl [--now]
 brain status
@@ -310,7 +343,8 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             hooks/brain-hook.js (the Claude Code hook), mcp_server (Brain as MCP tools),
             redact (secrets are removed on save), linking (links for many notes in one call),
             vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep),
-            reflect (looking back: verdicts, lessons, open questions), trouble (troubleshooting
+            reflect (looking back: verdicts, rules, open questions), intuition (the situations a note
+            matters in), actions (what a tool call says about the work), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/
 tests/      pytest: memory engine, API, backends, benchmark, importer, agent bridge, hook and CLI

@@ -8,6 +8,7 @@ chat, and does not block the next message.
 from __future__ import annotations
 
 import asyncio
+import html
 import os
 import re
 import time
@@ -15,7 +16,7 @@ import traceback
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import config
+from . import config, intuition
 from .claude_code import ClaudeCodeLLM, SubscriptionInfo
 from .llm import ANSWER_SYSTEM, ClaudeLLM, DemoLLM, LLMError, Usage
 from .memory import MemorySystem
@@ -62,7 +63,7 @@ class Agent:
         self.sub = SubscriptionInfo()
         self._cc: ClaudeCodeLLM | None = None
         self.repos = None                 # repos.RepoIndex: indexed GitHub repositories (set by the app)
-        self.reflect = None               # reflect.Reflection: lessons on how this user wants to be helped (set by the app)
+        self.reflect = None               # reflect.Reflection: rules on how this user wants to be helped (set by the app)
         self.learn = True                 # off for benchmark questions: answer from memory, write nothing
 
     # ---------------- which model ----------------
@@ -156,7 +157,7 @@ class Agent:
         return out
 
     def build_context(self, history: list[dict], text: str, recalled: list, memory_on: bool, short_n: int,
-                      sources: list[dict] | None = None, lessons: list | None = None):
+                      sources: list[dict] | None = None, rules: list | None = None):
         if memory_on:
             window = history[-short_n:] if short_n > 0 else []
         else:
@@ -169,7 +170,8 @@ class Agent:
             def tag(r):
                 until = self.memory.replaced_on(r.note)
                 old = f' replaced_on="{until[:10]}" replaced_by="{r.note.superseded_by}"' if until else ''
-                return f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}"{old}>{r.note.content}</note>'
+                how = f' outcome="{html.escape(r.note.outcome)}"' if r.note.kind == "decision" and r.note.outcome else ""
+                return f'<note id="{r.note.id}" date="{r.note.created[:10]}" kind="{r.note.kind}"{old}{how}>{r.note.content}</note>'
             notes = "\n".join(tag(r) for r in recalled)
             block = (f"<recalled_memories today=\"{datetime.now():%Y-%m-%d %A}\">\n"
                      f"{notes or '(nothing related in long-term memory)'}\n</recalled_memories>\n\n")
@@ -178,10 +180,10 @@ class Agent:
                 inside = re.sub(r"(?i)<(?=\s*/?\s*(?:repository_excerpts|recalled_memories))", "&lt;", render_sources(sources))
                 block += f"<repository_excerpts>\n{inside}\n</repository_excerpts>\n\n"
             shown = {r.note.id for r in recalled}
-            if lessons := [n for n in lessons or [] if n.id not in shown]:
-                inside = "\n".join(f"- {n.content}" for n in lessons)
-                inside = re.sub(r"(?i)<(?=\s*/?\s*(?:lessons_learned|recalled_memories))", "&lt;", inside)
-                block = f"<lessons_learned>\n{inside}\n</lessons_learned>\n\n" + block
+            if rules := [n for n in rules or [] if n.id not in shown]:
+                inside = "\n".join(f"- {n.content}" for n in rules)
+                inside = re.sub(r"(?i)<(?=\s*/?\s*(?:rules|recalled_memories))", "&lt;", inside)
+                block = f"<rules>\n{inside}\n</rules>\n\n" + block
             content = block + text
         else:
             content = f"(Today is {datetime.now():%Y-%m-%d %A}.)\n\n" + text
@@ -216,6 +218,8 @@ class Agent:
             r0 = time.perf_counter()
             try:
                 recalled = await asyncio.to_thread(self.memory.recall, text, s.recall_k, s.hops, s.half_life_days)
+                if s.recall_k:
+                    recalled += await asyncio.to_thread(self.memory.fitting, intuition.parts(text), "", {r.note.id for r in recalled})
             except Exception as e:  # noqa: BLE001 - recall failing must not lose the answer
                 t.emit({"type": "warning", "message": f"Recall failed: {e}"})
             if self.repos:
@@ -224,8 +228,8 @@ class Agent:
                 except Exception as e:  # noqa: BLE001
                     t.emit({"type": "warning", "message": f"Searching the repositories failed: {e}"})
             recall_ms = int((time.perf_counter() - r0) * 1000)
-        lessons = await asyncio.to_thread(self.reflect.at_start) if memory_on and self.reflect and llm.mode != "demo" else []
-        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources, lessons)
+        rules = await asyncio.to_thread(self.reflect.at_start) if memory_on and self.reflect and llm.mode != "demo" else []
+        msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources, rules)
         shown = [{**h, "text": h["text"][:600]} for h in sources]        # what the page shows and the chat keeps
         window = msgs[:-1]
         ctx_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in msgs)

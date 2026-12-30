@@ -50,7 +50,7 @@ def scrub(note) -> bool:
             return {k: clean(v) for k, v in x.items()}
         return x
 
-    for f in ("content", "title", "context", "keywords", "tags", "history", "origin"):
+    for f in ("content", "title", "context", "keywords", "tags", "history", "origin", "cues", "outcome"):
         if hasattr(note, f):
             setattr(note, f, clean(getattr(note, f)))
     for link in getattr(note, "links", None) or []:

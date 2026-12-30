@@ -678,7 +678,7 @@ const ChatPage = {
 
   rcardHTML(r, i) {
     const pct = Math.round(Math.min(1, r.score) * 100);
-    const via = r.via === 'link' && r.path && r.path.length > 1 ? `${icon('link')} via ${r.path.length - 1} link${r.path.length > 2 ? 's' : ''}` : r.vector > 0 && r.keyword > 0 ? 'meaning + words' : r.keyword > 0 ? 'matching words' : 'similar meaning';
+    const via = r.via === 'situation' ? `${icon('spark')} fits: ${esc(r.cue || 'this situation')}` : r.via === 'link' && r.path && r.path.length > 1 ? `${icon('link')} via ${r.path.length - 1} link${r.path.length > 2 ? 's' : ''}` : r.vector > 0 && r.keyword > 0 ? 'meaning + words' : r.keyword > 0 ? 'matching words' : 'similar meaning';
     return `<button class="rcard" data-note="${r.id}" style="animation-delay:${i * 40}ms">
       <span class="rc-top"><span class="kind ${r.kind}">${r.kind}</span><b>${esc(r.title || r.content)}</b></span>
       <span class="rc-txt">${esc(r.content)}</span>

@@ -27,13 +27,14 @@ from pathlib import Path
 
 import numpy as np
 
+from . import intuition
 from . import notes as N
 from .embed import Embedder
 from .linking import batch_links
 from .llm import LinkDecision, NoteDraft, Usage
 from .notes import Note
 from .redact import redact, scrub
-from .store import Store
+from .store import CHOICE, HABIT, HOWTO, Store
 
 
 MIN_RECALL_SCORE = 0.12
@@ -73,10 +74,12 @@ class Recalled:
     score: float
     vector: float = 0.0
     keyword: float = 0.0
-    via: str = "cue"            # cue | link
+    via: str = "cue"            # cue | link | situation
     path: list[str] = field(default_factory=list)
     strength: float = 1.0
     relevance: float | None = None    # the re-ranker's 0..1 judgement of how well it answers the query
+    cue: str = ""               # the situation of the note that is most like the query
+    fit: float = 0.0            # how much alike the two are
 
     def to_dict(self) -> dict:
         return {
@@ -86,6 +89,7 @@ class Recalled:
             "keyword": round(self.keyword, 4), "via": self.via, "path": self.path,
             "strength": round(self.strength, 3),
             "relevance": None if self.relevance is None else round(self.relevance, 3),
+            "cue": self.cue, "fit": round(self.fit, 3),
         }
 
 
@@ -142,6 +146,7 @@ class MemorySystem:
                 for n, keep in part:
                     v = None if keep else next(vecs)
                     self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v), rebuild=True)
+            self.embed_cues()
             part.clear()
 
         for n in N.iter_notes(self.notes_dir):
@@ -196,6 +201,8 @@ class MemorySystem:
                     v = vecs.get(n.id)
                     self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v))
                     self.store.set_file(n.id, *on_disk[n.id])
+                    if n.cues:
+                        self.embed_cues(n.id)
             added += len(part) - len(old)
             changed += len(old)
         if same:
@@ -222,7 +229,16 @@ class MemorySystem:
                         self.store.set_vector(nid, v, self.embedder.name_for(v))
                         done += 1
         self.store.index(name, dim)
+        self.embed_cues()
+        self.store.cue_index(self.embedder.name, self.embedder.dim)
         return done
+
+    def embed_cues(self, note_id: str | None = None) -> None:
+        """Vectors for the situations that have none from the current model (of one note, or of all)."""
+        keys = self.store.cues_missing_vectors(self.embedder.name, self.embedder.dim, note_id)
+        for i in range(0, len(keys), 64):
+            vecs = self.embedder.embed([t for _, t in keys[i:i + 64]])
+            self.store.set_cue_vectors(keys[i:i + 64], vecs, self.embedder.name_for(vecs[0]))
 
     @staticmethod
     def _embed_text(n: Note | NoteDraft) -> str:
@@ -247,6 +263,8 @@ class MemorySystem:
         with self.store.batch():
             self.store.upsert_note(n, vec, "" if vec is None else self.embedder.name_for(vec))
             self.store.set_file(n.id, st.st_mtime_ns, st.st_size)
+        if n.cues:
+            self.embed_cues(n.id)
 
     @_locked
     def delete(self, note_id: str) -> bool:
@@ -277,6 +295,53 @@ class MemorySystem:
         hits = self.store.index(self.embedder.name, self.embedder.dim).search(query_vec, k + len(exclude))
         return [h for h in hits if h[0] not in exclude][:k]
 
+    def cue_search(self, query_vec: np.ndarray, k: int = 25) -> dict[str, tuple[float, str]]:
+        """Notes that matter in a situation like the query: id -> (similarity, that situation), best first."""
+        if query_vec.shape[0] != self.embedder.dim:
+            return {}
+        out: dict[str, tuple[float, str]] = {}
+        for (nid, text), s in self.store.cue_index(self.embedder.name, self.embedder.dim).search(query_vec, k * 2):
+            if nid not in out and len(out) < k:
+                out[nid] = (s, text)
+        return out
+
+    def fitting(self, texts: list[str], project: str = "", exclude=(), habits: int = 3, choices: int = 2, howtos: int = 0,
+                stricter: float = 0.0) -> list[Recalled]:
+        """Notes that matter in this situation although the words don't show it. Searched apart from the rest, for
+        among hundreds of facts about a topic a preference never comes first:
+          habits   how the user generally wants things done, wherever it was said
+          choices  what they decided before in a similar case, in this project (without one: anywhere, if closer)
+          howtos   how something is done in this project"""
+        limits = self.embedder.situation_thresholds
+        texts = [t for t in texts if t.strip()]
+        if not limits or not texts:
+            return []
+        vecs = self.embedder.embed(texts)
+        ix = self.store.cue_index(self.embedder.name, self.embedder.dim)
+        out, seen = [], set(exclude)
+        for group, k, least in ((HABIT, habits, limits[0]), (CHOICE, choices, limits[1] + (0 if project else 0.12)), (HOWTO, howtos, limits[0])):
+            if not k:
+                continue
+            best: dict[str, tuple[float, str]] = {}
+            for v in vecs:
+                if v.shape[0] != ix.dim:                       # the model became ready just now
+                    return []
+                for (nid, cue), s in ix.search(v, 40, [group]):
+                    if s >= least + stricter and s > best.get(nid, (0.0, ""))[0]:
+                        best[nid] = (s, cue)
+            for nid, (s, cue) in sorted(best.items(), key=lambda x: -x[1][0]):
+                n = self.store.get_note(nid) if nid not in seen else None
+                if not n or n.superseded_by or intuition.PERMISSION.search(f"{n.title}. {n.content}"):
+                    continue
+                if group != HABIT and project and self.source_of(n) not in (project, f"Troubleshooting · {project}"):
+                    continue
+                seen.add(nid)
+                out.append(Recalled(n, s, via="situation", path=[nid], cue=cue, fit=s))
+                k -= 1
+                if not k:
+                    break
+        return out
+
     def neighbours(self, text: str, k: int, exclude: set | None = None) -> list[tuple[Note, float]]:
         qv = self.embedder.embed_one(text)
         out = []
@@ -304,6 +369,7 @@ class MemorySystem:
         vmap = dict(vec_hits)
         kmap = dict(kw_hits)
         kmax = max(kmap.values()) if kmap else 1.0
+        cues = self.cue_search(qv)
 
         # reciprocal-rank fusion of the two cue lists, scaled by how good each hit is
         rrf: dict[str, float] = {}
@@ -313,6 +379,9 @@ class MemorySystem:
                 rrf[nid] = rrf.get(nid, 0) + (1 / (10 + rank)) * (0.5 + s)
         for rank, (nid, s) in enumerate(kw_hits):
             rrf[nid] = rrf.get(nid, 0) + (1 / (10 + rank)) * (0.5 + s / (kmax or 1))
+        for rank, (nid, (s, _)) in enumerate(cues.items()):
+            if s >= floor:
+                rrf[nid] = rrf.get(nid, 0) + (1 / (10 + rank)) * (0.5 + s)
         if not rrf:
             return []
         top = max(rrf.values())
@@ -349,8 +418,9 @@ class MemorySystem:
             score = a * (0.55 + 0.45 * min(st, 2.0))     # faded 0.55x, fresh 1x, well-used up to 1.45x
             if n.superseded_by:
                 score *= 0.35
+            fit, cue = cues.get(nid, (0.0, ""))
             results.append(Recalled(n, score, vmap.get(nid, 0.0), kmap.get(nid, 0.0) / (kmax or 1),
-                                    via[nid][0], via[nid][1], st))
+                                    via[nid][0], via[nid][1], st, cue=cue if fit >= floor else "", fit=fit))
         results.sort(key=lambda r: -r.score)
         if rerank and self.reranker is not None and self.reranker.ready and results:
             results = self._rerank(query, results, k, budget)
@@ -365,7 +435,8 @@ class MemorySystem:
         # the cross-encoder reads every pair in full, so its cost grows with the pool and the note length:
         # a fixed pool and the start of each note (where its point is) keep a hook call near half a second
         pool = results[: max(k, self.reranker.pool)]
-        rel = self.reranker.scores(query, [f"{r.note.title}. {r.note.content}"[:RERANK_CHARS] for r in pool], budget)
+        # with the situation it fits: "leave space between boxes" says nothing about a dashboard by itself
+        rel = self.reranker.scores(query, [f"{r.cue + ': ' if r.cue else ''}{r.note.title}. {r.note.content}"[:RERANK_CHARS] for r in pool], budget)
         if not rel:
             return results
         top = max(r.score for r in pool) or 1.0
@@ -517,6 +588,9 @@ class MemorySystem:
                 t.content = decision.merged_content.strip()
             t.keywords = list(dict.fromkeys(t.keywords + d.keywords))[:10]
             t.tags = list(dict.fromkeys(t.tags + d.tags))[:6]
+            if d.cues:
+                t.cues = N.clean_cues((t.cues or []) + d.cues)
+            t.lasting = t.lasting or d.lasting
             t.strength = min(3.0, t.strength + 0.2)
             t.last_accessed = N.now_iso()
             self.save(t)
@@ -527,7 +601,8 @@ class MemorySystem:
         n = Note(id=self.fresh_id(), content=d.content.strip(), title=d.title.strip()[:120].rstrip(" ,;:-") or d.content[:60],
                  kind=d.kind, keywords=[k for k in d.keywords if k][:10], tags=[t for t in d.tags if t][:6],
                  context=d.context.strip(), importance=float(min(max(d.importance, 0.0), 1.0)),
-                 source_chat=chat_id, origin=origin)
+                 source_chat=chat_id, origin=origin, lasting=d.lasting,
+                 cues=None if d.cues is None else N.clean_cues([redact(c) for c in d.cues]))
         if created:                       # an imported note keeps the date it was said
             n.created = n.last_accessed = created
         links = []
@@ -664,9 +739,13 @@ class MemorySystem:
         a, b = self.store.get_note(aid), self.store.get_note(bid)
         if not a or not b or a.superseded_by or b.superseded_by:
             return None
-        # a lesson stays a lesson: sessions start with it
-        lesson = [N.source_of(n) == N.REFLECTION_SOURCE for n in (a, b)]
-        keep, drop = (a, b) if (lesson[0], a.strength) >= (lesson[1], b.strength) else (b, a)
+        # a rule stays a rule: sessions start with it. Two that hold in different places are not the same
+        rule = [n.kind == "rule" for n in (a, b)]
+        if all(rule) and a.scope != b.scope:
+            return None
+        keep, drop = (a, b) if (rule[0], a.strength) >= (rule[1], b.strength) else (b, a)
+        if drop.cues:
+            keep.cues = N.clean_cues((keep.cues or []) + drop.cues)
         keep.strength = min(3.0, keep.strength + drop.strength * 0.5)
         keep.keywords = list(dict.fromkeys(keep.keywords + drop.keywords))[:10]
         keep.tags = list(dict.fromkeys(keep.tags + drop.tags))[:6]

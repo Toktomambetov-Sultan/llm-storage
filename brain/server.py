@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config
+from . import config, intuition
 from . import notes as N
 from . import rerank
 from .evals import Evals, calls_estimate
@@ -374,6 +374,9 @@ class NoteIn(BaseModel):
     keywords: list[str] | None = None
     context: str | None = None
     cwd: str | None = None             # saved by an agent (MCP): the folder it works in names the project
+    cues: list[str] | None = None      # situations in which it matters
+    scope: str | None = None           # rules: the project it holds in, "" everywhere
+    outcome: str | None = None         # decisions: how it turned out
 
 
 @app.post("/api/memory/notes")
@@ -383,6 +386,8 @@ async def add_note(body: NoteIn):
         raise HTTPException(400, "The note is empty.")
     if len(text) > 8000:
         raise HTTPException(413, "A note can be at most 8,000 characters.")
+    if body.kind == "rule":
+        raise HTTPException(400, "Only the user makes rules, on the Memory page or with `brain rule`.")
     s = config.load_settings()
     try:
         origin = None
@@ -393,6 +398,22 @@ async def add_note(body: NoteIn):
     except LLMError as e:
         raise HTTPException(502, str(e))
     return {"events": events}
+
+
+class RuleIn(BaseModel):
+    content: str
+    project: str = ""                  # "": everywhere
+
+
+@app.post("/api/memory/rules")
+def add_rule(body: RuleIn):
+    """A rule in the user's own words: kept as written, no model reads it."""
+    text = " ".join(body.content.split())
+    if not text:
+        raise HTTPException(400, "The rule is empty.")
+    if len(text) > 1000:
+        raise HTTPException(413, "A rule can be at most 1,000 characters.")
+    return get_note(S.reflect.write_rule(text, body.project.strip()[:120]).id)
 
 
 @app.patch("/api/memory/notes/{nid}")
@@ -415,6 +436,14 @@ def edit_note(nid: str, body: NoteIn):
         n.keywords = [t.strip()[:40] for t in body.keywords if t.strip()][:12]
     if body.context is not None:
         n.context = body.context.strip()[:500]
+    if body.cues is not None:
+        n.cues = N.clean_cues(body.cues)
+    if body.scope is not None:
+        n.scope = body.scope.strip()[:120]
+    if n.kind != "rule":
+        n.scope = ""
+    if body.outcome is not None:
+        n.outcome = body.outcome.strip()[:200]
     S.memory.save(n)
     return get_note(nid)
 
@@ -485,6 +514,7 @@ def search(body: SearchIn):
     s = config.load_settings()
     t0 = time.perf_counter()
     res = S.memory.recall(body.q[:2000], s.recall_k, s.hops, s.half_life_days, reinforce=False)
+    res += S.memory.fitting(intuition.parts(body.q[:2000]), "", {r.note.id for r in res})
     return {"items": [r.to_dict() for r in res], "ms": int((time.perf_counter() - t0) * 1000)}
 
 
@@ -505,7 +535,7 @@ async def consolidate(body: SleepIn | None = None):
 
 @app.get("/api/memory/reflection")
 def reflection():
-    """What Brain learned from looking back: lessons, questions it could not answer, and the journal."""
+    """What Brain learned from looking back: rules, questions it could not answer, and the journal."""
     return S.reflect.view()
 
 
@@ -647,6 +677,27 @@ def agent_recall(body: RecallIn):
     out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, transcript=tr, **kw)
     out["ms"] = int((time.perf_counter() - t0) * 1000)
     return out
+
+
+class ActIn(BaseModel):
+    tool: str
+    path: str = ""
+    command: str = ""
+    cwd: str = ""
+    transcript: str = ""
+    agent: str = ""                    # a subagent has a context of its own
+
+
+@app.post("/api/agent/act")
+def agent_act(body: ActIn):
+    """The hook: a session started some kind of work. The notes that matter in it, once per kind and session."""
+    if not config.load_settings().agent_recall:
+        return {"notes": [], "context": "", "off": True}
+    try:
+        tr = str(S.bridge.transcript(body.transcript, must_exist=False))
+    except ValueError:
+        return {"notes": [], "context": ""}
+    return S.bridge.act(body.tool, body.path, body.command, body.cwd, tr, body.agent[:80])
 
 
 class LearnIn(BaseModel):

@@ -64,7 +64,7 @@ const GraphPage = {
   readColors() {
     const cs = getComputedStyle(document.documentElement);
     const g = v => cs.getPropertyValue(v).trim();
-    this.colors = { episodic: g('--epi'), semantic: g('--sem'), procedural: g('--pro'), line: g('--line-2'), ink: g('--ink'), muted: g('--muted'), bg: g('--bg'), accent: g('--accent'), panel: g('--panel') };
+    this.colors = { episodic: g('--epi'), semantic: g('--sem'), procedural: g('--pro'), decision: g('--dec'), rule: g('--rul'), line: g('--line-2'), ink: g('--ink'), muted: g('--muted'), bg: g('--bg'), accent: g('--accent'), panel: g('--panel') };
     this.colors.groups = Array.from({ length: GROUPS }, (_, i) => g(`--series-${i + 1}`));
     this.colors.other = g('--faint');
     if (this.g) this.group();
@@ -112,7 +112,7 @@ const GraphPage = {
     let of, names;
     if (this.colorBy === 'kind') {
       of = Object.fromEntries(all.map(n => [n.id, n.kind]));
-      names = ['episodic', 'semantic', 'procedural'].map(k => [k, C[k], k[0].toUpperCase() + k.slice(1)]);
+      names = ['episodic', 'semantic', 'procedural', 'decision', 'rule'].map(k => [k, C[k], k[0].toUpperCase() + k.slice(1)]);
     } else {
       const count = {}, add = k => { if (k) count[k] = (count[k] || 0) + 1; };
       if (this.colorBy === 'project') { of = Object.fromEntries(all.map(n => [n.id, n.source || ''])); Object.values(of).forEach(add); }

@@ -20,10 +20,12 @@ log = logging.getLogger("brain.embed")
 # label -> fastembed id, vector size, the similarity above which two notes are worth linking, and
 # above which they say the same thing (each model has its own scale: bge scores everything higher).
 # hook_t: the similarity a note needs before the hook adds it on this score alone.
+# habit_t, choice_t: how alike a prompt and a situation must be for a preference, or an earlier decision, to come
+# up on that alone. Measured on 70 real and made-up prompts: 57 of 64 such preferences and 29 of 33 decisions were of use.
 MODELS = {
     "all-MiniLM-L6-v2": {"id": "sentence-transformers/all-MiniLM-L6-v2", "dim": 384, "link_t": 0.45, "dup_t": 0.95, "hook_t": 0.40},
     "bge-small-en-v1.5": {"id": "BAAI/bge-small-en-v1.5", "dim": 384, "link_t": 0.72, "dup_t": 0.97},
-    "paraphrase-multilingual-MiniLM-L12-v2": {"id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "dim": 384, "link_t": 0.55, "dup_t": 0.95, "hook_t": 0.54},
+    "paraphrase-multilingual-MiniLM-L12-v2": {"id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "dim": 384, "link_t": 0.55, "dup_t": 0.95, "hook_t": 0.54, "habit_t": 0.55, "choice_t": 0.50},
     "snowflake-arctic-embed-s": {"id": "snowflake/snowflake-arctic-embed-s", "dim": 384, "link_t": 0.6, "dup_t": 0.96},
 }
 # ONNX runtime starts a thread per core for each model by default, and idle threads keep spinning for a
@@ -145,6 +147,11 @@ class Embedder:
     def hook_threshold(self) -> float | None:
         """None: no measured limit for this model (the stand-in embedder has another scale)."""
         return self.info.get("hook_t", self.info["link_t"]) if self._model is not None else None
+
+    @property
+    def situation_thresholds(self) -> tuple[float, float] | None:
+        """(habit_t, choice_t). None: not measured for this model, so nothing comes up that way."""
+        return (self.info["habit_t"], self.info["choice_t"]) if self._model is not None and "habit_t" in self.info else None
 
     @property
     def dup_threshold(self) -> float:

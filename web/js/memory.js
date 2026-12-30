@@ -3,8 +3,12 @@
 const KIND_HELP = {
   episodic: 'An event that happened at a time',
   semantic: 'A lasting fact',
-  procedural: 'How something is done, or how the user wants things done',
+  procedural: 'How something is done',
+  decision: 'A choice you made between ways of doing something, with the reason and how it turned out',
+  rule: 'How you want things done: every session and chat it holds for starts with it',
 };
+const KINDS = Object.keys(KIND_HELP);
+const cap = s => s[0].toUpperCase() + s.slice(1);
 
 const PAGE_SIZE = 60;                 // notes fetched and drawn per page of the list
 
@@ -26,6 +30,9 @@ const NoteView = {
       <div class="row"><span class="kind ${n.kind}" title="${KIND_HELP[n.kind]}">${n.kind}</span>${n.tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}${n.superseded_by ? `<button class="chip warn" data-note="${n.superseded_by}">Outdated${n.replaced_on ? ` since ${App.when(n.replaced_on)}` : ''}: replaced by a newer note →</button>` : ''}</div>
       <div class="nv-content" id="nv-content">${esc(n.content)}</div>
       ${n.context ? `<div class="meta" style="font-size:13px">${icon('info')} ${esc(n.context)}</div>` : ''}
+      ${n.kind === 'rule' ? `<div class="nv-sec"><h4>Holds</h4><span class="chip">${esc(n.scope || 'everywhere')}</span></div>` : ''}
+      ${n.outcome ? `<div class="nv-sec"><h4>How it turned out</h4><div>${esc(cap(n.outcome))}</div></div>` : ''}
+      ${n.cues?.length ? `<div class="nv-sec"><h4>Comes to mind when you…</h4><div class="nv-cues">${n.cues.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div></div>` : ''}
       <div class="nv-sec"><h4>Strength</h4>
         <div class="bar s" title="${n.effective_strength}"><i style="width:${Math.max(2, strength * 100)}%"></i></div>
         <div class="meta" style="margin-top:6px">${n.effective_strength < 0.1 ? 'Faded: rarely recalled unless strongly cued.' : n.effective_strength > 1.2 ? 'Strong: recalled often.' : 'Normal.'} Recalled ${n.access_count} time${n.access_count === 1 ? '' : 's'}, last ${App.when(n.last_accessed)}. Importance ${Math.round(n.importance * 100)}%.</div>
@@ -68,19 +75,34 @@ const NoteView = {
       <label class="field"><span>Title</span><input id="ne-title" value="${esc(n.title)}" maxlength="120"></label>
       <label class="field"><span>Content</span><textarea id="ne-content" rows="6">${esc(n.content)}</textarea></label>
       <div class="field-row">
-        <label class="field"><span>Kind</span><select id="ne-kind">${['episodic', 'semantic', 'procedural'].map(k => `<option${k === n.kind ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
+        <label class="field"><span>Kind</span><select id="ne-kind">${KINDS.map(k => `<option${k === n.kind ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
         <label class="field"><span>Tags</span><input id="ne-tags" value="${esc(n.tags.join(', '))}" placeholder="comma separated"></label>
       </div>
       <label class="field"><span>Context</span><input id="ne-context" value="${esc(n.context)}"></label>
+      <label class="field" data-for="rule"><span>Holds in project</span><input id="ne-scope" value="${esc(n.scope || '')}" maxlength="120" placeholder="everywhere"><small>Empty: everywhere.</small></label>
+      <label class="field" data-for="decision"><span>How it turned out</span><input id="ne-outcome" value="${esc(n.outcome || '')}" maxlength="300"></label>
+      <label class="field" data-not="rule"><span>Comes to mind when you…</span><textarea id="ne-cues" rows="4" placeholder="One situation per line, such as: make a dashboard">${esc((n.cues || []).join('\n'))}</textarea><small>One situation per line, up to 6.</small></label>
       <div class="row end"><button id="ne-cancel">Cancel</button><button class="primary" id="ne-save">Save</button></div>`;
+    const fields = () => {
+      const k = $('#ne-kind', root).value;
+      $$('[data-for]', root).forEach(x => { x.hidden = x.dataset.for !== k; });
+      $$('[data-not]', root).forEach(x => { x.hidden = x.dataset.not === k; });
+    };
+    $('#ne-kind', root).onchange = fields;
+    fields();
     $('#ne-content', root).focus();
     $('#ne-cancel', root).onclick = () => NoteView.open(n.id);
     $('#ne-save', root).onclick = async () => {
       const content = $('#ne-content', root).value.trim();
       if (!content) return App.flash("The note can't be empty.", { bad: true });
+      const kind = $('#ne-kind', root).value, more = {};
+      const cues = $('#ne-cues', root).value.split('\n').map(s => s.trim()).filter(Boolean);
+      if (kind !== 'rule' && cues.join('\n') !== (n.cues || []).join('\n')) more.cues = cues;   // untouched: not thought about stays so
+      if (kind === 'rule') more.scope = $('#ne-scope', root).value;
+      if (kind === 'decision') more.outcome = $('#ne-outcome', root).value;
       try {
         await App.busy($('#ne-save', root), () => App.api('PATCH', `/api/memory/notes/${n.id}`, {
-          title: $('#ne-title', root).value, content, kind: $('#ne-kind', root).value,
+          title: $('#ne-title', root).value, content, kind, ...more,
           tags: $('#ne-tags', root).value.split(',').map(s => s.trim()).filter(Boolean), context: $('#ne-context', root).value,
         }));
         App.flash('Saved');
@@ -110,26 +132,30 @@ const MemoryPage = {
         <div class="row"><input type="search" id="m-test" placeholder="e.g. What do you know about my family?" aria-label="Recall test query"><button id="m-test-go" class="primary">Recall</button></div>
         <div id="m-test-out"></div>
       </div>
+      <details class="reflect" id="m-rules"${this.rulesOpen ? ' open' : ''}>
+        <summary>${icon('check')}<b>Rules</b><span class="meta grow" id="m-rules-line">Looking…</span>${icon('down', 'fold')}</summary>
+        <div class="reflect-body" id="m-rules-body"></div>
+      </details>
       <details class="reflect" id="m-reflect"${this.reflectOpen ? ' open' : ''}>
         <summary>${icon('evolve')}<b>Reflection</b><span class="meta grow" id="m-reflect-line">Looking…</span>${icon('down', 'fold')}</summary>
-        <div id="m-reflect-body"></div>
+        <div class="reflect-body" id="m-reflect-body"></div>
       </details>
       <div class="toolbar">
         <div class="search">${icon('search')}<input type="search" id="m-q" placeholder="Search notes" aria-label="Search notes" value="${esc(this.q)}"></div>
-        <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ['episodic', 'Episodic'], ['semantic', 'Semantic'], ['procedural', 'Procedural']].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ...KINDS.map(k => [k, cap(k)])].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
         <select id="m-sort" aria-label="Sort">${[['recent', 'Newest'], ['strength', 'Strongest'], ['accessed', 'Recently recalled'], ['links', 'Most linked'], ['title', 'Title']].map(([v, l]) => `<option value="${v}"${v === this.sort ? ' selected' : ''}>${l}</option>`).join('')}</select>
       </div>
       <div id="m-count" class="meta" style="margin-bottom:10px"></div>
       <div id="m-list">${App.skeleton('cards', 9)}</div>
     </div></div>`);
     $('#m-q').oninput = () => { clearTimeout(this._t); this._t = setTimeout(() => { this.q = $('#m-q').value; this.refresh(); }, 200); };
-    $$('.seg button', el).forEach(b => b.onclick = () => { this.kind = b.dataset.k; $$('.seg button', el).forEach(x => x.setAttribute('aria-pressed', x === b)); this.refresh(); });
+    $$('.toolbar .seg button', el).forEach(b => b.onclick = () => { this.kind = b.dataset.k; $$('.seg button', el).forEach(x => x.setAttribute('aria-pressed', x === b)); this.refresh(); });
     $('#m-sort').onchange = e => { this.sort = e.target.value; this.refresh(); };
     $('#m-add').onclick = () => this.add();
     $('#m-sleep').onclick = e => App.menu(e.currentTarget, [
       { label: 'Light sleep', sub: 'Merge duplicates, link close notes. No model.', icon: 'sleep', run: () => this.sleep(false) },
       { label: 'Deep sleep', sub: 'Also reflect, turn events into lasting facts and retire contradicted ones. A few memory-model calls.', icon: 'spark', run: () => this.sleep(true) },
-      { label: 'Reflect', sub: 'Look back at recent answers: which notes helped or misled, and what your corrections teach. Part of deep sleep too.', icon: 'evolve', run: () => this.reflect() },
+      { label: 'Reflect', sub: 'Look back at recent answers: which notes helped, misled or were missing, and what your corrections teach. Part of deep sleep too.', icon: 'evolve', run: () => this.reflect() },
     ]);
     $('#m-more').onclick = e => App.menu(e.currentTarget, [
       { label: 'Rebuild index from files', sub: 'After editing the markdown files by hand', icon: 'refresh', run: () => this.reindex() },
@@ -141,6 +167,7 @@ const MemoryPage = {
     $('#m-test-go').onclick = test;
     $('#m-test').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); test(); } };
     $('#m-reflect').ontoggle = e => { this.reflectOpen = e.target.open; };
+    $('#m-rules').ontoggle = e => { this.rulesOpen = e.target.open; };
     this.refresh();
     this.loadReflection();
   },
@@ -151,19 +178,22 @@ const MemoryPage = {
     if (!line) return;
     let v;
     try { v = await App.api('GET', '/api/memory/reflection'); }
-    catch (e) { line.textContent = e.message; return; }
+    catch (e) { line.textContent = $('#m-rules-line').textContent = e.message; return; }
     if (!document.contains(line)) return;
+    this.drawRules(v);
     const s = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
     const last = v.journal[0];
-    line.textContent = last ? `${s(v.lessons.length, 'lesson')}, ${s(v.gaps.length, 'open question')}. Last looked back ${App.when(last.at)}.`
-      : v.lessons.length ? s(v.lessons.length, 'lesson') : 'Brain looks back once a day at how its notes did and learns from your corrections. Nothing yet.';
+    line.textContent = last ? `${s(v.gaps.length, 'open question')}. Last looked back ${App.when(last.at)}.` : 'Brain looks back once a day at how its notes did and learns from your corrections. Nothing yet.';
     const noteBtn = x => `<button class="rf-note" data-note="${x.id}">${esc(x.title)}</button>`;
     const entry = e => {
       const bits = [];
       if (e.helped) bits.push(`${s(e.helped, 'note')} helped`);
       if (e.misled) bits.push(`${s(e.misled, 'note')} misled`);
+      if (e.missed?.length) bits.push(`${s(e.missed.length, 'note')} should have come up`);
+      if (e.prepared) bits.push(`${s(e.prepared, 'note')} thought about`);
       if (e.gaps.length) bits.push(`${s(e.gaps.length, 'question')} without an answer`);
-      const rows = [...e.lessons.map(x => `<li>${x.updated ? 'Sharpened' : 'Learned'} ${noteBtn(x)}</li>`),
+      const rows = [...e.lessons.map(x => `<li>${x.updated ? 'Sharpened the rule' : 'Learned the rule'} ${noteBtn(x)}</li>`),
+        ...(e.missed || []).map(x => `<li>${noteBtn(x)} now comes to mind for “${esc(x.cue)}”</li>`),
         ...e.weakened.map(x => `<li>Weakened ${noteBtn(x)}${x.why ? `: ${esc(x.why)}` : ''}</li>`),
         ...e.answered.map(x => `<li>“${esc(x.question)}” is now answered by ${noteBtn(x)}</li>`)];
       return `<div class="rf-entry"><div><b>${App.when(e.at)}</b> <span class="meta">${s(e.read, 'exchange')} read${bits.length ? ': ' + bits.join(', ') : ''}</span></div>
@@ -171,14 +201,45 @@ const MemoryPage = {
     };
     const body = $('#m-reflect-body');
     body.innerHTML = `
-      <section><h4>Lessons</h4>${v.lessons.length ? `<p class="meta">Every new session and chat starts with the strongest of these that apply to it.</p><div class="rf-list">${v.lessons.map(x => `<button class="rf-lesson" data-note="${x.id}"><b>${esc(x.title)}</b><span>${esc(x.content)}</span><span class="chip">${esc(x.project || 'everywhere')}</span></button>`).join('')}</div>` : '<p class="meta">None yet. When you correct the same thing twice, or say “always” or “from now on”, it becomes a lesson.</p>'}</section>
+      <p class="meta">Brain looks back at its answers: which notes helped, which misled, which should have come up, and what your corrections teach. What holds for all your work becomes a rule.</p>
       ${v.gaps.length ? `<section><h4>What I couldn’t answer</h4><div class="rf-list">${v.gaps.map(g => `<div class="rf-gap"><span class="grow">${esc(g.question)}</span><button data-answer="${g.id}">Answer</button><button class="icon-btn" data-drop="${g.id}" title="Not important" aria-label="Remove this question">${icon('x')}</button></div>`).join('')}</div></section>` : ''}
       ${v.journal.length ? `<section><h4>Journal</h4>${v.journal.map(entry).join('')}</section>` : ''}
-      <div class="row"><button id="m-reflect-now"${v.running ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Reflecting…' : `${icon('evolve')} Reflect now`}</button><span class="meta">${v.waiting ? `${s(v.waiting, 'exchange')} waiting to be read` : 'Everything so far has been read'}</span></div>`;
+      <div class="row"><button id="m-reflect-now"${v.running ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Reflecting…' : `${icon('evolve')} Reflect now`}</button><span class="meta">${v.waiting ? `${s(v.waiting, 'exchange')} waiting to be read` : 'Everything so far has been read'}${v.unprepared ? `. ${s(v.unprepared, 'note')} still to think about` : ''}</span></div>`;
     $$('[data-note]', body).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
     $('#m-reflect-now').onclick = () => this.reflect();
     $$('[data-drop]', body).forEach(b => b.onclick = () => this.dropGap(b.dataset.drop));
     $$('[data-answer]', body).forEach(b => b.onclick = () => this.answerGap(v.gaps.find(g => g.id === b.dataset.answer)));
+  },
+
+  // ---- rules: what every session and chat starts with ----
+  drawRules(v) {
+    const box = $('#m-rules-body'), all = v.rules, out = all.filter(x => !x.given).length;
+    const everywhere = all.filter(x => !x.project).length, rest = all.length - everywhere;
+    $('#m-rules-line').textContent = !all.length ? 'None yet. Write one, or let Brain learn them from your corrections.'
+      : [everywhere && `${everywhere} everywhere`, rest && `${rest} for one project`].filter(Boolean).join(', ') + (out ? `. ${out} not given: too many to fit.` : '.');
+    const draft = $('#r-text')?.value || '', where = $('#r-where')?.value || '';
+    box.innerHTML = `
+      <p class="meta">Every new session and chat starts with the rules that hold there: yours first, then its project’s. A rule is a preference; it never gives permission for anything.</p>
+      <form id="r-form" class="rule-form">
+        <label class="field grow"><span>New rule</span><input id="r-text" maxlength="1000" autocomplete="off" placeholder="e.g. Answer in short, plain sentences" value="${esc(draft)}"></label>
+        <label class="field"><span>Holds</span><select id="r-where"><option value="">everywhere</option>${v.projects.map(p => `<option value="${esc(p)}"${p === where ? ' selected' : ''}>in ${esc(p)}</option>`).join('')}</select></label>
+        <button class="primary" id="r-add">Add rule</button>
+      </form>
+      ${all.length ? `<div class="rf-list">${all.map(x => `<button class="rf-lesson" data-note="${x.id}"><b>${esc(x.title)}</b>${x.content !== x.title ? `<span>${esc(x.content)}</span>` : ''}<span class="rf-chips"><span class="chip">${esc(x.project || 'everywhere')}</span><span class="chip">${x.learned ? 'learned' : 'yours'}</span>${x.given ? '' : '<span class="chip warn" title="Stronger rules fill the space at the start of a session. Delete or shorten some to make room.">doesn’t fit</span>'}</span></button>`).join('')}</div>`
+        : '<p class="meta">When you correct the same thing in two conversations, or say “always” or “from now on”, it becomes a rule by itself.</p>'}`;
+    $$('[data-note]', box).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
+    $('#r-form').onsubmit = async e => {
+      e.preventDefault();
+      const content = $('#r-text').value.trim();
+      if (!content) return App.flash('The rule is empty.', { bad: true });
+      try {
+        await App.busy($('#r-add'), () => App.api('POST', '/api/memory/rules', { content, project: $('#r-where').value }));
+        $('#r-text').value = '';
+        App.flash('Rule added. New sessions and chats start with it.');
+        App.poll(); this.refresh();
+      } catch (err) { App.flash(err.message, { bad: true }); }
+      this.loadReflection();
+    };
   },
 
   async dropGap(id) {
@@ -207,7 +268,7 @@ const MemoryPage = {
     try {
       const r = await App.api('POST', '/api/memory/reflect');
       const n = r.lessons?.length || 0;
-      App.flash(r.skipped || (!r.read ? 'Nothing new to look back at' : `Read ${r.read} exchange${r.read === 1 ? '' : 's'}: ${n} lesson${n === 1 ? '' : 's'}, ${r.misled} note${r.misled === 1 ? '' : 's'} misled`));
+      App.flash(r.skipped || (!r.read ? r.prepared ? `Thought about ${r.prepared} note${r.prepared === 1 ? '' : 's'}: when each one matters` : 'Nothing new to look back at' : `Read ${r.read} exchange${r.read === 1 ? '' : 's'}: ${n} rule${n === 1 ? '' : 's'} learned, ${r.misled} note${r.misled === 1 ? '' : 's'} misled`));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }
     this.loadReflection();
@@ -297,7 +358,7 @@ const MemoryPage = {
   },
 
   async add() {
-    const body = `<div class="seg" id="add-kind" role="group" aria-label="Kind" style="margin-bottom:12px">${[['', 'Auto'], ['episodic', 'Episodic'], ['semantic', 'Semantic'], ['procedural', 'Procedural']].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === ''}">${l}</button>`).join('')}</div>`;
+    const body = `<div class="seg" id="add-kind" role="group" aria-label="Kind" style="margin-bottom:12px">${[['', 'Auto'], ...KINDS.filter(k => k !== 'rule').map(k => [k, cap(k)])].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === ''}">${l}</button>`).join('')}</div>`;
     const p = App.ask({ title: 'Add a memory', text: 'Write it as you would tell the agent. It is turned into notes and linked like any other memory.', input: true, textarea: true, placeholder: 'e.g. My daughter Mia starts school on 3 September.', okText: 'Add', body });
     let kind = '';
     $$('#add-kind button').forEach(b => b.onclick = () => { kind = b.dataset.k; $$('#add-kind button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
@@ -329,7 +390,7 @@ const MemoryPage = {
       if (c.merged) parts.push(`merged ${c.merged} duplicate${c.merged === 1 ? '' : 's'}`);
       if (c.linked) parts.push(`found ${c.linked} new link${c.linked === 1 ? '' : 's'}`);
       if (c.faded) parts.push(`${c.faded} faded note${c.faded === 1 ? '' : 's'}`);
-      if (r.reflection?.lessons) parts.push(`${r.reflection.lessons} lesson${r.reflection.lessons === 1 ? '' : 's'} learned`);
+      if (r.reflection?.lessons) parts.push(`${r.reflection.lessons} rule${r.reflection.lessons === 1 ? '' : 's'} learned`);
       if (r.reflection) this.loadReflection();
       App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();

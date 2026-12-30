@@ -2,6 +2,8 @@
 // Claude Code hook that gives every session Brain's long-term memory. Install it with `brain hook install`.
 //
 //   UserPromptSubmit  ask Brain for notes about the prompt (this repo's first) and add them to the context
+//   PostToolUse       tell Brain what kind of work just started (a page opened, `git status` run); it answers
+//                     with the notes that matter in that work, once per kind of work and session
 //   Stop              tell Brain the session's transcript has new turns; it learns them once the
 //                     session has been quiet for a while (Brain's "agent_idle_min" setting)
 //   SessionEnd        the same, learned without waiting
@@ -17,6 +19,7 @@ const path = require('path');
 
 const URL_BASE = (process.env.BRAIN_URL || 'http://127.0.0.1:4800').replace(/\/+$/, '');
 const RECALL_MS = Number(process.env.BRAIN_HOOK_TIMEOUT_MS || 2500);
+const ACT_MS = 900;
 const MIN_PROMPT = 12;
 
 function off() {
@@ -60,6 +63,17 @@ async function main() {
     const r = await post('/api/agent/recall', { query: prompt, cwd: ev.cwd || '', k: 5, hook: true, transcript: ev.transcript_path || '' }, RECALL_MS);
     if (r && r.context) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: r.context } }));
+    }
+    return;
+  }
+  if (name === 'PostToolUse') {
+    const i = ev.tool_input || {};
+    const r = await post('/api/agent/act', {
+      tool: ev.tool_name || '', path: String(i.file_path || i.notebook_path || ''), command: String(i.command || '').slice(0, 2000),
+      cwd: ev.cwd || '', transcript: ev.transcript_path || '', agent: ev.agent_id || '',
+    }, ACT_MS);
+    if (r && r.context) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: r.context } }));
     }
     return;
   }

@@ -123,6 +123,12 @@ class VectorIndex:
                 self.pos[self.keys[i]] = i
             self.keys.pop()
 
+    def regroup(self, key, group: int) -> None:
+        with self.lock:
+            i = self.pos.get(key)
+            if i is not None:
+                self.group[i] = group
+
     # ---- questions ----
     def get(self, keys: list) -> np.ndarray:
         """The vectors of these keys, which must all be there."""

@@ -55,7 +55,8 @@ def recall(query: str, k: int = 5) -> str:
 def remember(fact: str, kind: str = "") -> str:
     """Save something durable to long-term memory. It is linked to related notes, merged into one
     that says the same, or replaces one it updates. kind: episodic (an event), semantic (a fact)
-    or procedural (how something is done); leave empty to let Brain decide."""
+    procedural (how something is done) or decision (a choice the user made: say over what, and why); leave
+    empty to let Brain decide."""
     fact = fact.strip()
     if not fact:
         return "Nothing to save."

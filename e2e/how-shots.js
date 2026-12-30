@@ -13,8 +13,8 @@ require('fs').mkdirSync(OUT, { recursive: true });
   await p.goto(BASE + '/how');
   await p.waitForTimeout(2200);
   await p.screenshot({ path: `${OUT}how-${w}-${theme}-00-intro.png` });
-  const list = ids.length ? ids : ['desk', 'two', 'write', 'link', 'evolve', 'recall', 'forget', 'sleep', 'reflect', 'sources', 'agents', 'repos', 'measure', 'try'];
-  const waits = { desk: 16000, two: 16000, write: 9000, link: 9000, evolve: 8000, recall: 12000, forget: 8500, sleep: 9000, reflect: 7500, sources: 14000, agents: 12500, repos: 12000, measure: 6500, try: 800 };
+  const list = ids.length ? ids : ['desk', 'two', 'write', 'link', 'evolve', 'recall', 'fit', 'forget', 'sleep', 'reflect', 'sources', 'agents', 'repos', 'measure', 'try'];
+  const waits = { desk: 16000, two: 16000, write: 9000, link: 9000, evolve: 8000, recall: 12000, fit: 9000, forget: 8500, sleep: 9000, reflect: 7500, sources: 14000, agents: 12500, repos: 12000, measure: 6500, try: 800 };
   for (const id of list) {
     await p.evaluate(id => document.getElementById(id).scrollIntoView({ behavior: 'instant', block: 'center' }), id);
     await p.waitForTimeout(waits[id] || 8000);

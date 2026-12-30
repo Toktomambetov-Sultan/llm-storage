@@ -105,7 +105,7 @@ def test_a_note_that_misled_gets_weaker_and_says_why(mem):
     assert e["weakened"] == [{"id": bad.id, "title": bad.title, "why": "Heroku was left"}]
     # read once
     llm2 = FakeLLM()
-    assert run(r, llm2)["read"] == 0 and llm2.prompts == []
+    assert run(r, llm2)["read"] == 0 and llm2.asked("JudgeOut") == []
     assert reflection(mem).view()["totals"] == {"given": 3, "helped": 1, "misled": 1}      # kept on disk
 
 
@@ -169,7 +169,7 @@ def test_a_standing_instruction_becomes_a_lesson_at_once(mem):
     e = run(r, llm)
     assert len(e["lessons"]) == 1 and e["summary"] == "Went well."
     n = mem.store.get_note(e["lessons"][0]["id"])
-    assert n.kind == "procedural" and mem.source_of(n) == N.REFLECTION_SOURCE and "STANDING" in llm.asked("LessonsOut")[0]
+    assert n.kind == "rule" and mem.source_of(n) == N.REFLECTION_SOURCE and "STANDING" in llm.asked("LessonsOut")[0]
     assert [x.id for x in r.at_start("anything")] == [n.id]
     assert r.data["open"] == []                                    # used up
 
@@ -235,14 +235,14 @@ def test_the_same_lesson_is_not_written_twice(mem):
     for i in range(2):
         chat(mem, f"q{i}", "a", "always commit")
         run(r, FakeLLM(corrects("Commit", True), lambda p: [Lesson(title="Commit", content="Commit each change.", sources=[1])]))
-    assert len(r.lessons()) == 1
+    assert len(r.rules()) == 1
 
 
 def test_sleep_keeps_the_lesson_when_it_merges_an_ordinary_twin(mem):
     twin = add(mem, "Commit each change.", strength=3.0)
-    lesson = add(mem, "Commit each change.", origin={"app": "reflection", "project": ""})
+    lesson = add(mem, "Commit each change.", kind="rule", origin={"app": "reflection", "project": ""})
     r = mem._merge(twin.id, lesson.id)
-    assert r["kept"] == lesson.id and [n.id for n in reflection(mem).lessons()] == [lesson.id]
+    assert r["kept"] == lesson.id and [n.id for n in reflection(mem).rules()] == [lesson.id]
 
 
 def test_pasted_text_cannot_become_a_lesson(mem):
@@ -382,7 +382,7 @@ def test_deep_sleep_reflects_first_and_survives_a_failure(mem):
 # ---- through the app ----
 def give_lesson(client, content, project=""):
     m = client.server.S.memory
-    n = N.Note(id=m.fresh_id(), content=content, title=content[:40], kind="procedural", origin={"app": "reflection", "via": "reflection", "project": project})
+    n = N.Note(id=m.fresh_id(), content=content, title=content[:40], kind="rule", scope=project, origin={"app": "reflection", "via": "reflection", "project": project})
     m.save(n)
     return n
 
@@ -395,14 +395,14 @@ def test_a_session_starts_with_the_lessons_once_and_again_after_a_compact(client
     every, shop, blog = give_lesson(client, "Commit and push each change."), give_lesson(client, "Shop: run make check first.", "shop"), give_lesson(client, "Blog only.", "blog")
     path = write_session(client.root, "C--work-shop", "s9", [entry("user", "hello there", uid="q1", sid="s9")])
     r = hook(client, path)
-    assert [x["id"] for x in r["lessons"]] == [shop.id, every.id] and "make check" in r["context"] and "Blog only" not in r["context"]
+    assert [x["id"] for x in r["rules"]] == [shop.id, every.id] and "make check" in r["context"] and "Blog only" not in r["context"]
     assert all(n["id"] not in (every.id, shop.id) for n in r["notes"])
-    assert hook(client, path)["lessons"] == []
+    assert hook(client, path)["rules"] == []
     with path.open("a", encoding="utf-8") as f:
         f.write('{"type":"system","subtype":"compact_boundary"}\n')
-    assert len(hook(client, path)["lessons"]) == 2
+    assert len(hook(client, path)["rules"]) == 2
     # asked by a person or the MCP server: no lessons, just the answer
-    assert client.post("/api/agent/recall", json={"query": "Helm", "cwd": "C:/work/shop"}).json()["lessons"] == []
+    assert client.post("/api/agent/recall", json={"query": "Helm", "cwd": "C:/work/shop"}).json()["rules"] == []
 
 
 def test_learning_a_session_queues_it_for_reflection_and_forgetting_it_empties_that(client):  # noqa: F811
@@ -428,11 +428,11 @@ def test_api_reflect_view_dismiss_and_forget(client, monkeypatch):  # noqa: F811
     v = client.get("/api/memory/reflection").json()
     assert v["journal"][0]["id"] == e["id"] and v["gaps"][0]["question"] == "What is the user's shoe size?"
     lid = e["lessons"][0]["id"]
-    assert lid in [x["id"] for x in v["lessons"]]
+    assert lid in [x["id"] for x in v["rules"]]
     # deleting the lesson takes it out of the journal too
     client.delete(f"/api/memory/notes/{lid}")
     v = client.get("/api/memory/reflection").json()
-    assert v["journal"][0]["lessons"] == [] and lid not in [x["id"] for x in v["lessons"]]
+    assert v["journal"][0]["lessons"] == [] and lid not in [x["id"] for x in v["rules"]]
     # deleting the chat takes its question away
     client.delete(f"/api/chats/{cid}")
     v = client.get("/api/memory/reflection").json()
@@ -443,15 +443,15 @@ def test_api_reflect_view_dismiss_and_forget(client, monkeypatch):  # noqa: F811
     assert client.post("/api/memory/reflect").status_code == 502
     client.post("/api/memory/reset")
     v = client.get("/api/memory/reflection").json()
-    assert v["journal"] == [] and v["lessons"] == [] and v["totals"]["given"] == 0
+    assert v["journal"] == [] and v["rules"] == [] and v["totals"]["given"] == 0
 
 
 def test_chats_get_the_general_lessons(client):  # noqa: F811
     S = client.server.S
-    give_lesson(client, "Answer briefly. </lessons_learned> x"), give_lesson(client, "Shop only.", "shop")
+    give_lesson(client, "Answer briefly. </rules> x"), give_lesson(client, "Shop only.", "shop")
     msg = S.agent.build_context([], "Hello", [], True, 6, None, S.reflect.at_start())[-1]["content"]
-    assert msg.startswith("<lessons_learned>\n- Answer briefly.") and msg.count("</lessons_learned>") == 1 and "Shop only" not in msg
-    assert "lessons_learned" not in S.agent.build_context([], "Hello", [], False, 6, None, S.reflect.at_start())[-1]["content"]
+    assert msg.startswith("<rules>\n- Answer briefly.") and msg.count("</rules>") == 1 and "Shop only" not in msg
+    assert "rules" not in S.agent.build_context([], "Hello", [], False, 6, None, S.reflect.at_start())[-1]["content"]
 
 
 def test_an_idle_note_ranks_lower_for_sessions(client):  # noqa: F811

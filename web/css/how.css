@@ -5,6 +5,7 @@
   --bg: #ffffff; --bg-2: #f7f7fa; --panel: #ffffff; --sunk: #f1f1f5; --ink: #16161a; --ink-2: #3c3c45; --muted: #6f6f7b; --faint: #9a9aa5;
   --line: #e6e6ea; --line-2: #d4d4dc; --accent: #5b5bd6; --accent-ink: #4545b8; --accent-bg: #efeffd;
   --epi: #b7650b; --epi-bg: #fdf1e1; --sem: #5b5bd6; --sem-bg: #efeffd; --pro: #0f7f78; --pro-bg: #e2f4f2;
+  --dec: #9d174d; --dec-bg: #fbe9f1; --rul: #34343f; --rul-bg: #e4e4ea;
   --good: #23873f; --good-bg: #e6f5ea; --bad: #cd2b31; --bad-bg: #fdecec; --warn: #b7650b; --warn-bg: #fdf1e1;
   --series-1: #257de0; --series-2: #f47230;
   --shadow: 0 1px 2px rgba(16,16,24,.06), 0 8px 24px rgba(16,16,24,.08);
@@ -19,6 +20,7 @@
   --bg: #0f0f13; --bg-2: #141419; --panel: #1a1a20; --sunk: #22222a; --ink: #ececf1; --ink-2: #c9c9d1; --muted: #9696a3; --faint: #6c6c78;
   --line: #2a2a31; --line-2: #3a3a44; --accent: #8b8cf8; --accent-ink: #a5a6ff; --accent-bg: #23234a;
   --epi: #f0a64a; --epi-bg: #33230f; --sem: #8b8cf8; --sem-bg: #23234a; --pro: #4fc7bd; --pro-bg: #10302d;
+  --dec: #d65a9c; --dec-bg: #38152a; --rul: #dedee8; --rul-bg: #34343e;
   --good: #5cc277; --good-bg: #13301c; --bad: #ff7b7f; --bad-bg: #3a1618; --warn: #f0a64a; --warn-bg: #33230f;
   --series-1: #338ced; --series-2: #e76624;
   --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.4);
@@ -81,6 +83,8 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
 .k.episodic, .kind.episodic { color: var(--epi); background: var(--epi-bg); }
 .k.semantic, .kind.semantic { color: var(--sem); background: var(--sem-bg); }
 .k.procedural, .kind.procedural { color: var(--pro); background: var(--pro-bg); }
+.k.decision, .kind.decision { color: var(--dec); background: var(--dec-bg); }
+.k.rule, .kind.rule { color: var(--rul); background: var(--rul-bg); }
 .stage-wrap { position: relative; opacity: 0; transform: translateY(30px) scale(.98); transition: opacity .9s .15s var(--ease), transform .9s .15s var(--ease); }
 .scene.seen .stage-wrap { opacity: 1; transform: none; }
 .stage { position: relative; width: 100%; aspect-ratio: 16 / 11; border-radius: 22px; background: var(--bg-2); border: 1px solid var(--line); overflow: hidden; box-shadow: var(--shadow); font-size: clamp(10px, 1.05vw, 14px); line-height: 1.4; }

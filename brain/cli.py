@@ -5,6 +5,8 @@
   brain recall "question" [--cwd DIR] [-k N] [--json]
                                        notes worth knowing, this folder's project first
   brain remember "fact"                save a note (linked and merged like any other)
+  brain rule "text" [--project NAME]   a rule every session starts with (--project: only in that project)
+  brain rule                           the rules in force
   brain learn TRANSCRIPT [--now]       queue a Claude Code session to be learned (--now: don't wait)
   brain hook install|uninstall|status [--settings FILE]
                                        wire the Claude Code hook into ~/.claude/settings.json
@@ -34,7 +36,8 @@ import urllib.request
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "hooks" / "brain-hook.js"
-HOOK_EVENTS = {"UserPromptSubmit": 5, "Stop": 5, "SessionEnd": 5}     # event -> timeout (s)
+HOOK_EVENTS = {"UserPromptSubmit": 5, "PostToolUse": 3, "Stop": 5, "SessionEnd": 5}     # event -> timeout (s)
+HOOK_TOOLS = {"PostToolUse": "Read|Edit|Write|Bash|PowerShell"}
 MARK = "brain-hook.js"
 
 
@@ -79,7 +82,8 @@ def hook_install(path: Path) -> str:
     hooks = data.setdefault("hooks", {})
     for event, timeout in HOOK_EVENTS.items():
         groups = [g for g in hooks.get(event) or [] if not _ours(g)]
-        groups.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": timeout}]})
+        only = {"matcher": HOOK_TOOLS[event]} if event in HOOK_TOOLS else {}
+        groups.append({**only, "hooks": [{"type": "command", "command": hook_command(), "timeout": timeout}]})
         hooks[event] = groups
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -108,7 +112,10 @@ def hook_uninstall(path: Path) -> str:
 def hook_status(path: Path) -> str:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     on = [e for e, gs in (data.get("hooks") or {}).items() if any(_ours(g) for g in gs)]
-    return f"Hook installed for: {', '.join(on)}" if on else "Hook not installed."
+    if not on:
+        return "Hook not installed."
+    new = [e for e in HOOK_EVENTS if e not in on]
+    return f"Hook installed for: {', '.join(on)}" + (f". New since: {', '.join(new)} (run `brain hook install` again)" if new else "")
 
 
 # ---- start at login (Windows) ----
@@ -197,6 +204,12 @@ def repo_cmd(a) -> None:
         print(r["text"])
 
 
+def show_rules(rules: list[dict]) -> None:
+    print(f"Rules ({len(rules)}):" if rules else "No rules yet.")
+    for x in rules:
+        print(f"  {x['id']}  [{x['project'] or 'everywhere'}{', learned' if x['learned'] else ''}{'' if x['given'] else ', does not fit at the start'}]  {x['content']}")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="brain", description="Long-term memory for you and your agents.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -210,6 +223,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("remember", help="save a note")
     p.add_argument("text")
+    p = sub.add_parser("rule", help="write a rule every session starts with, or list the rules")
+    p.add_argument("text", nargs="?", default="")
+    p.add_argument("--project", default="", help="the project it holds in (default: everywhere)")
     p = sub.add_parser("learn", help="queue a Claude Code session transcript to be learned")
     p.add_argument("transcript", nargs="?")
     p.add_argument("--now", action="store_true", help="learn what is queued now, without waiting")
@@ -255,6 +271,12 @@ def main(argv: list[str] | None = None) -> None:
         r = call("POST", "/api/memory/notes", {"content": a.text}, timeout=180)
         for e in r.get("events") or []:
             print(f"{e.get('type', 'note')}: {e.get('title') or e.get('id', '')}")
+    elif a.cmd == "rule":
+        if a.text:
+            r = call("POST", "/api/memory/rules", {"content": a.text, "project": a.project})
+            print(f"Rule saved: {r['title']} [{r['scope'] or 'everywhere'}]")
+        else:
+            show_rules(call("GET", "/api/memory/reflection")["rules"])
     elif a.cmd == "backup":
         if a.action == "restore":
             r = call("POST", "/api/memory/backup/restore", {"id": a.note, "commit": a.commit})
@@ -268,11 +290,10 @@ def main(argv: list[str] | None = None) -> None:
         if a.now:
             r = call("POST", "/api/memory/reflect", {}, timeout=900)
             print(r.get("skipped") or f"Read {r['read']} exchange(s): {r['helped']} note(s) helped, {r['misled']} misled, "
-                                      f"{len(r['lessons'])} lesson(s), {len(r['gaps'])} open question(s).")
+                                      f"{len(r['lessons'])} rule(s) learned, {len(r['missed'])} note(s) that should have come up, "
+                                      f"{len(r['gaps'])} open question(s), {r['prepared']} note(s) thought about.")
         v = call("GET", "/api/memory/reflection")
-        print(f"Lessons ({len(v['lessons'])}):" if v["lessons"] else "No lessons yet.")
-        for x in v["lessons"]:
-            print(f"  {x['id']}  [{x['project'] or 'everywhere'}]  {x['content']}")
+        show_rules(v["rules"])
         if v["gaps"]:
             print("Could not answer:")
             for g in v["gaps"]:
