@@ -142,7 +142,7 @@ def test_a_start_reads_only_files_that_changed_and_embeds_nothing_twice(mem, mon
     p = N.note_path(mem.notes_dir, b.id)
     p.write_text(p.read_text(encoding="utf-8").replace("beta note", "beta note, edited by hand"), encoding="utf-8")
     assert mem.sync() == {"added": 0, "changed": 1, "removed": 0}
-    assert read == [b.id] and len(embedded) == 1
+    assert read == [b.id] and len(embedded) == 2 and all(t.startswith("beta note, edited by hand") for t in embedded)   # the note and its sentence
     assert "edited by hand" in mem.store.get_note(b.id).content and mem.store.fts("edited")
     embedded.clear()
     assert mem.reindex()["notes"] == 3 and not embedded, "a rebuild keeps the vectors of notes that are the same"

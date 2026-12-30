@@ -214,14 +214,16 @@ const ChatPage = {
     const memorizing = isLive && this.live.answerDone && !this.live.finished && (isLive ? this.live.memoryOn : true);
     const model = meta.model === 'demo' ? 'Demo engine' : (meta.model || '').replace('claude-', '').replace(/-(\d)-(\d)/, ' $1.$2');
     const time = new Date(m.created * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    const phase = streaming && !text ? (this.live.phase === 'recall' ? 'Searching memory…' : thinking ? 'Thinking…' : 'Thinking…') : '';
+    const looked = isLive && streaming && this.live.looked;        // it just searched its memory again
+    const phase = !streaming ? '' : looked ? `Searched memory for “${esc(looked.searches[0] || '')}”: ${looked.found ? `${looked.found} more` : 'nothing more'}…` : text ? '' : this.live.phase === 'recall' ? 'Searching memory…' : 'Thinking…';
     const err = meta.error;
     const stats = !streaming && meta.latency_ms ? `${App.ms(meta.latency_ms)}${meta.output_tokens ? ` · ${App.num(meta.output_tokens)} tokens out` : ''}` : '';
     return `<div class="msg asst${last ? ' last' : ''}${this.selected === m.id ? ' sel' : ''}" data-id="${m.id}">
       <div class="msg-head"><span class="av">${icon('brain')}</span><b>Brain</b><span class="meta">${time}${model ? ' · ' + esc(model) : ''}</span></div>
       ${thinking ? `<details class="thinking"${streaming && !text ? ' open' : ''}><summary>${icon('chev', 'chev')}<span class="${streaming && !text ? 'shimmer' : ''}">${streaming && !text ? 'Thinking' : 'Thought process'}</span></summary><div class="th-body">${esc(thinking)}</div></details>` : ''}
-      ${phase && !thinking ? `<div class="phase-line"><span class="dot run"></span><span class="shimmer">${phase}</span></div>` : ''}
+      ${phase && !text && (looked || !thinking) ? `<div class="phase-line"><span class="dot run"></span><span class="shimmer">${phase}</span></div>` : ''}
       <div class="msg-body${streaming ? ' cursor' : ''}">${md(text || '')}</div>
+      ${phase && text ? `<div class="phase-line"><span class="dot run"></span><span class="shimmer">${phase}</span></div>` : ''}
       ${meta.stopped || (isLive && this.live.stopped) ? '<div class="msg-note">Stopped.</div>' : ''}
       ${meta.truncated ? '<div class="msg-note">The reply hit the length limit and was cut off.</div>' : ''}
       ${err ? `<div class="msg-err">${icon('alert')}<span class="grow">${esc(err.message)}</span><button data-act="regen">${icon('retry')} Retry</button></div>` : ''}
@@ -560,8 +562,21 @@ const ChatPage = {
         this.scrollBottom(true);
         break;
       }
+      case 'search':
+        // the answer model searched memory again: what it found joins what was recalled
+        L.searches = [...(L.searches || []), { searches: ev.searches, found: ev.found }];
+        if (L.recall) L.recall = { ...L.recall, items: [...L.recall.items, ...ev.items.filter(x => !L.recall.items.some(i => i.id === x.id))] };
+        App.lastRecall = (L.recall?.items || []).map(i => i.id);
+        L.looked = ev;
+        if (L.assistantId) this.rerenderMessage(L.assistantId);
+        this.renderInspector();
+        break;
       case 'thinking': L.thinking += ev.text; this.paintLive(); break;
-      case 'text': L.text += ev.text; this.paintLive(); break;
+      case 'text':
+        L.text += ev.text;
+        if (L.looked) { L.looked = null; this.rerenderMessage(L.assistantId); }
+        else this.paintLive();
+        break;
       case 'error':
         L.error = ev;
         if (!ev.message_id) this.orphanError = ev.message;
@@ -614,7 +629,7 @@ const ChatPage = {
     if (L && (!this.selected || this.selected === L.assistantId)) {
       return {
         live: true, phase: L.phase, answerDone: L.answerDone, finished: L.finished, memoryOn: L.memoryOn,
-        recalled: L.recall?.items, sources: L.recall?.sources || [], recallMs: L.recall?.ms, shortTerm: L.recall?.short_term,
+        recalled: L.recall?.items, searches: L.searches || [], sources: L.recall?.sources || [], recallMs: L.recall?.ms, shortTerm: L.recall?.short_term,
         ctx: L.recall?.context_tokens, full: L.recall?.full_history_tokens,
         latency: L.metrics?.latency_ms, memory: L.memory, memoryMs: L.memoryMs, error: L.error,
         windowFrom: this.messages.length,
@@ -625,7 +640,7 @@ const ChatPage = {
     if (!m) return null;
     const meta = m.meta || {};
     return {
-      live: false, messageId: m.id, memoryOn: meta.memory_on !== false, recalled: meta.recalled || [], sources: meta.sources || [],
+      live: false, messageId: m.id, memoryOn: meta.memory_on !== false, recalled: meta.recalled || [], searches: meta.searches || [], sources: meta.sources || [],
       recallMs: meta.recall_ms, shortTerm: meta.short_term, ctx: meta.context_tokens, full: meta.full_history_tokens,
       latency: meta.latency_ms, memory: meta.memory_events, memoryMs: meta.memorize_ms, error: meta.error,
       windowFrom: this.messages.indexOf(m) - 1, finished: true, answerDone: true,
@@ -672,13 +687,15 @@ const ChatPage = {
     const mem = d.memory;
     const memSec = off ? '' : `<div class="insp-sec"><h4>Written to memory <em>${mem ? mem.length + ' change' + (mem.length === 1 ? '' : 's') : ''}</em></h4>
       ${!mem ? (d.answerDone && !d.error ? '<div class="insp-empty"><span class="dot mem"></span> Writing notes, choosing links…</div>' : '<div class="insp-empty">After the answer.</div>') : mem.length ? `<div class="rc-list">${mem.map((e, i) => this.evHTML(e, i)).join('')}</div>` : '<div class="insp-empty">Nothing new worth remembering.</div>'}</div>`;
-    box.innerHTML = head + `<div class="insp-body">${steps}${ctx}${recSec}${srcSec}${memSec}${stm}</div>`;
+    const again = off || !d.searches?.length ? '' : `<div class="insp-sec"><h4>Searched again <em>${d.searches.length === 1 ? 'once' : d.searches.length + ' times'}</em></h4>
+      <div class="looked">${d.searches.map(x => `<div>${icon('search')}<span>${x.searches.map(q => `“${esc(q)}”`).join(', ')}<br><span class="meta">${x.found ? `${x.found} more note${x.found === 1 ? '' : 's'}` : 'nothing more'}</span></span></div>`).join('')}</div></div>`;
+    box.innerHTML = head + `<div class="insp-body">${steps}${ctx}${again}${recSec}${srcSec}${memSec}${stm}</div>`;
     this.bindInspector();
   },
 
   rcardHTML(r, i) {
     const pct = Math.round(Math.min(1, r.score) * 100);
-    const via = r.via === 'situation' ? `${icon('spark')} fits: ${esc(r.cue || 'this situation')}` : r.via === 'link' && r.path && r.path.length > 1 ? `${icon('link')} via ${r.path.length - 1} link${r.path.length > 2 ? 's' : ''}` : r.vector > 0 && r.keyword > 0 ? 'meaning + words' : r.keyword > 0 ? 'matching words' : 'similar meaning';
+    const via = r.via === 'search' ? `${icon('search')} found by searching again` : r.via === 'situation' ? `${icon('spark')} fits: ${esc(r.cue || 'this situation')}` : r.via === 'link' && r.path && r.path.length > 1 ? `${icon('link')} via ${r.path.length - 1} link${r.path.length > 2 ? 's' : ''}` : r.vector > 0 && r.keyword > 0 ? 'meaning + words' : r.keyword > 0 ? 'matching words' : 'similar meaning';
     return `<button class="rcard" data-note="${r.id}" style="animation-delay:${i * 40}ms">
       <span class="rc-top"><span class="kind ${r.kind}">${r.kind}</span><b>${esc(r.title || r.content)}</b></span>
       <span class="rc-txt">${esc(r.content)}</span>

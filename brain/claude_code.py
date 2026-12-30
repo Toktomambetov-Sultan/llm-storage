@@ -21,6 +21,7 @@ from typing import AsyncIterator
 from pydantic import BaseModel, ValidationError
 
 from . import config
+from .search import NAME as SEARCH_TOOL
 from .llm import (CUE_PARTS, EXTRACT_PROMPT, LINK_PROMPT, Extraction, LinkDecision, LLMError, NoteDraft, StreamEvent,
                   Usage, _fmt_note)
 
@@ -156,8 +157,12 @@ class ClaudeCodeLLM:
         return Usage(int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                      int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0))
 
-    async def stream_answer(self, system: str, messages: list[dict], model: str, effort: str) -> AsyncIterator[StreamEvent]:
+    async def stream_answer(self, system: str, messages: list[dict], model: str, effort: str, search=None) -> AsyncIterator[StreamEvent]:
+        """search: a search.Search the model may use while it answers."""
         args = self._args(model, system, effort) + ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        if search and search.url:
+            args += ["--mcp-config", json.dumps({"mcpServers": {"brain": {"type": "http", "url": search.url}}}), "--allowedTools", f"mcp__brain__{SEARCH_TOOL}"]
+        said, cut = False, False                               # text so far; a tool ran since
         proc = self._spawn(args)
         result: dict | None = None
         used_model = model
@@ -184,12 +189,15 @@ class ClaudeCodeLLM:
                 t = ev.get("type")
                 if t == "stream_event":
                     e = ev.get("event") or {}
+                    if e.get("type") == "content_block_start" and (e.get("content_block") or {}).get("type") == "tool_use":
+                        cut = said
                     if e.get("type") == "content_block_delta":
                         d = e.get("delta") or {}
                         if d.get("type") == "thinking_delta" and d.get("thinking"):
                             yield StreamEvent("thinking", d["thinking"])
                         elif d.get("type") == "text_delta" and d.get("text"):
-                            yield StreamEvent("text", d["text"])
+                            yield StreamEvent("text", ("\n\n" if cut else "") + d["text"])
+                            said, cut = True, False
                 elif t == "assistant":
                     used_model = (ev.get("message") or {}).get("model") or used_model
                 elif t == "result":

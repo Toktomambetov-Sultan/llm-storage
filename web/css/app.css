@@ -631,3 +631,8 @@ a.rhit { text-decoration: none; }
 .rf-entry ul { margin: 6px 0 0; padding-left: 20px; }
 .rf-entry li { margin: 4px 0; }
 .rf-note { display: inline; height: auto; padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; text-align: left; white-space: normal; text-decoration: underline; text-underline-offset: 2px; }
+/* the searches an answer made by itself (memory inspector) */
+.looked { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.looked > div { display: flex; align-items: flex-start; gap: 8px; }
+.looked svg { flex: none; margin-top: 2px; }
+.msg-body + .phase-line { margin-top: 10px; }

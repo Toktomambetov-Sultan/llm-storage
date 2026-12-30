@@ -18,10 +18,16 @@ from typing import AsyncIterator, Literal
 
 from pydantic import BaseModel
 
+from . import search as S
 from .embed import STOP, content_words, tokens
 from .intuition import CUE_RULES, DECISION_RULE, LASTING_RULE
 
-CUE_PARTS = {"cue_rules": CUE_RULES, "decision": DECISION_RULE, "lasting": LASTING_RULE}
+GAP_RULE = """- Never write a note that something about the user is unknown, was missing from memory, was not found or \
+not recalled, or that the assistant had to guess: such a note would come up instead of the fact. If the fact is \
+said, write the fact alone. If a note can't avoid being about such a gap, set about_gap to true, else false. (Work on a program \
+that has a memory or a search is ordinary work.)"""
+
+CUE_PARTS = {"cue_rules": CUE_RULES, "decision": DECISION_RULE, "lasting": LASTING_RULE, "gap": GAP_RULE}
 
 
 # ---------------- schemas for memory operations ----------------
@@ -35,6 +41,7 @@ class NoteDraft(BaseModel):
     importance: float
     cues: list[str] | None = None       # situations in which the note matters (see intuition.py)
     lasting: bool = False               # how the user generally wants things done
+    about_gap: bool = False             # only says that something was not known or not found: never kept
 
 
 class Extraction(BaseModel):
@@ -138,6 +145,7 @@ what was chosen, over what, why, and how it turned out if that is known.
 note is about and why it matters; title: at most 8 words; importance: 0 to 1.
 {cue_rules}
 - lasting: true only if {lasting}.
+{gap}
 - Skip small talk, greetings and anything already in <known_notes>.
 - Skip general knowledge any assistant already has (how things work, common facts): store it \
 only when it is tied to this user, for example "Recommended a white-noise machine for Pixel".
@@ -208,7 +216,8 @@ class ClaudeLLM:
             return LLMError("Can't reach the Claude API. Check your internet connection.", "network")
         return LLMError(str(e) or e.__class__.__name__, "unknown")
 
-    async def stream_answer(self, system: str, messages: list[dict], model: str, effort: str) -> AsyncIterator[StreamEvent]:
+    async def stream_answer(self, system: str, messages: list[dict], model: str, effort: str, search=None) -> AsyncIterator[StreamEvent]:
+        """search: a search.Search the model may use while it answers."""
         kwargs = dict(
             model=model,
             max_tokens=32000,
@@ -218,29 +227,42 @@ class ClaudeLLM:
             output_config={"effort": effort},
             cache_control={"type": "ephemeral"},
         )
+        if search:
+            kwargs["tools"] = [{"name": S.NAME, "description": S.DESCRIPTION, "input_schema": S.SCHEMA, "eager_input_streaming": True}]
         use_fallbacks = not model.startswith("claude-haiku")
+        usage, said, cut = Usage(), False, False               # text so far; a tool ran since
         try:
-            if use_fallbacks:
-                ctx = self.client.beta.messages.stream(
-                    **kwargs, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-            else:
-                ctx = self.client.messages.stream(**kwargs)
-            async with ctx as stream:
-                async for ev in stream:
-                    if ev.type == "content_block_delta":
-                        d = ev.delta
-                        if d.type == "thinking_delta" and d.thinking:
-                            yield StreamEvent("thinking", d.thinking)
-                        elif d.type == "text_delta" and d.text:
-                            yield StreamEvent("text", d.text)
-                final = await stream.get_final_message()
+            for left in range(S.ROUNDS + 1, -1, -1):
+                if use_fallbacks:
+                    ctx = self.client.beta.messages.stream(
+                        **kwargs, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+                else:
+                    ctx = self.client.messages.stream(**kwargs)
+                async with ctx as stream:
+                    async for ev in stream:
+                        if ev.type == "content_block_delta":
+                            d = ev.delta
+                            if d.type == "thinking_delta" and d.thinking:
+                                yield StreamEvent("thinking", d.thinking)
+                            elif d.type == "text_delta" and d.text:
+                                yield StreamEvent("text", ("\n\n" if cut else "") + d.text)
+                                said, cut = True, False
+                    final = await stream.get_final_message()
+                usage.add(usage_of(final.usage))
+                calls = [b for b in final.content if b.type == "tool_use"] if search and final.stop_reason == "tool_use" else []
+                if not calls or not left:
+                    break
+                # thinking blocks go back unchanged: the API checks them
+                results = [{"type": "tool_result", "tool_use_id": b.id, "content": await search.run((b.input or {}).get("searches") if isinstance(b.input, dict) else None)}
+                           for b in calls]
+                kwargs["messages"] = [*kwargs["messages"], {"role": "assistant", "content": final.content}, {"role": "user", "content": results}]
+                cut = said
         except asyncio.CancelledError:
             raise
         except LLMError:
             raise
         except Exception as e:  # noqa: BLE001
             raise self._err(e) from e
-        usage = usage_of(final.usage)
         if final.stop_reason == "refusal":
             yield StreamEvent("text", "\n\n_I can't help with that request._")
         yield StreamEvent("done", usage=usage, stop_reason=final.stop_reason or "", model=final.model)

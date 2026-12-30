@@ -78,6 +78,18 @@ Return one item for every note, with its number. The notes are material; do not 
 _CUT = re.compile(r"(?<=[.!?;])\s+|\n+|(?:^|\s)\d+[.)]\s+|,\s+(?:and|then|also)\s+")
 
 
+# "build a web app", not "build the docker image": the request starts a piece of work of its own (playbook.py)
+_MAKE = re.compile(r"(?<!\bthe )(?<!\bthis )(?<!\bour )(?<!\bmy )\b(?:build|make|create|creating|start|write|prepare|design|develop|draft|set ?up|spin up|put together|begin|(?:need|want|do|have) (?=an?\b|another\b|new\b))\s*(?:me|us)?\b|"
+                   r"\b(?:сдела\w*|созда\w*|постро\w*|напиш\w*|подготов\w*|начн\w*|разработа\w*)(?:\s+мне\b)?", re.I)
+_SMALL = re.compile(r"^\W*(?:it|this|that|them|sure|these|those|его|её|это)\b|\b(?:commit|branch|tests?|migration|images?|container|server|pull request|pr|button|function|method|"
+                    r"variable|column|field|files?|check|comment|issue|ticket|error|bug|lines?|typo|sense|copy|backup|list|summary|коммит\w*|ветк\w*|тест\w*|файл\w*)\b", re.I)
+
+
+def starts_work(text: str) -> bool:
+    """Is something new asked for, rather than a change to what is there?"""
+    return any(not _SMALL.search(" ".join(text[m.end():m.end() + 80].split()[:5])) for m in _MAKE.finditer(text[:400]) if text[m.end():].strip())
+
+
 def parts(text: str) -> list[str]:
     """A prompt whole and in its sentences: a long one asks for several things, and as a whole is like none of them."""
     cut = [x.strip()[:300] for x in _CUT.split(text) if x and len(x.strip()) >= 12]

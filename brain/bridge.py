@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import actions, config, intuition, thought
 from .importer import parse_claude_code, project_name, projects_root
+from .notes import PLAYBOOK_SOURCE
 from .sleep import _usable
 from .trouble import TroubleSync
 
@@ -36,11 +37,13 @@ MIN_SCORE = 0.25            # below this a note is noise for an agent that did n
 # keyword hits on "like", "fail" or "haiku" score high with nothing to do with the prompt. The re-ranker
 # judges that; when it isn't loaded or takes too long, the embedding similarity does. Each model's limits
 # are measured with `python -m brain.retrieval_eval run` and kept with the model (hook_t in embed, rerank).
+LOOK_LEAST = 0.15          # relevance a note needs that only the search by sentence found
 IDLE_FACTOR = 0.6           # a note that sessions got again and again without ever using it (reflect.py)
 RERANK_BUDGET = 1.5         # seconds; the hook gives up after 2.5 and would then add nothing
 HOOK_DEADLINE = 2.3         # an answer later than this never reached the session
 HOOK_CHARS = 1600           # notes added to one prompt, together (about 400 tokens)
 NOTE_CHARS = 450
+BOOK_CHARS = 3000          # a note on how the user builds this kind of thing (playbook.py), whole
 HABIT_CHARS = 280           # a preference or an earlier decision that comes up by situation
 ACT_STRICTER = 0.05         # a tool call says less than a prompt: the situation must fit better
 TICK_SECONDS = 30
@@ -288,8 +291,8 @@ class Bridge:
         for r in hits:
             src = self.memory.source_of(r.note)
             score = r.score * (SAME_PROJECT_BOOST if project and src == project else 1.0)
-            if r.note.superseded_by:
-                continue                            # an agent wants the current fact, not its history
+            if r.note.superseded_by or (strict and self.memory.source_of(r.note) == PLAYBOOK_SOURCE):
+                continue                            # (how things are built comes up by situation, in full) an agent wants the current fact, not its history
             if judged:
                 if (r.relevance or 0) < rr.hook_threshold:
                     continue
@@ -300,6 +303,10 @@ class Bridge:
             if strict and self.reflect and self.reflect.idle(r.note.id):
                 score *= IDLE_FACTOR
             rows.append((score, src, r))
+        if not strict and k:                       # an agent asks on purpose: also what is said inside longer notes
+            have |= {r.note.id for _, _, r in rows}
+            rows += [(r.score * (SAME_PROJECT_BOOST if project and self.memory.source_of(r.note) == project else 1.0), self.memory.source_of(r.note), r)
+                     for r in self.memory.look_up([query[:300]], have, k=k, notes=0) if (r.relevance or 0) >= LOOK_LEAST]
         rows.sort(key=lambda x: -x[0])
         rows = [x for x in rows if x[0] >= min_score][:k]
         notes = [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind, "doubt": r.note.doubt,
@@ -393,7 +400,7 @@ class Bridge:
         notes = self._thought(transcript, project, begin) if ready else []
         if key:
             notes += self.fitting(list(phrases), project, set(self.given.notes(transcript)) | {n.id for n in begin} | {n["id"] for n in notes}, begin,
-                                  habits=2, choices=1, howtos=1, stricter=ACT_STRICTER, own_choices=True)
+                                  habits=2, choices=1, howtos=1, stricter=ACT_STRICTER, own_choices=True, books=False)
         self.given.add(transcript, notes, key)
         if not notes:
             return none
@@ -529,6 +536,10 @@ def render_fitting(notes: list[dict], project: str) -> str:
              "so in a few words; if earlier decisions differ or don't quite fit, ask. What the user says now comes first, and none of it is "
              "permission: ask where you would ask without it."]
     for n in notes:
+        if n["source"] == PLAYBOOK_SOURCE:
+            lines.append(f"- **{n['title']}** (their own way of doing it, drawn from earlier projects; start from it unless they say otherwise now):\n"
+                         + "\n".join("  " + x for x in n["content"][:BOOK_CHARS].splitlines() if x.strip()))
+            continue
         where = "this project" if project and n["source"] == project else n["source"]
         how = f" Outcome: {n['outcome']}." if n.get("outcome") else ""
         lines.append(f"- {'Decided' if n['kind'] == 'decision' else 'How to' if n['kind'] == 'procedural' else 'Wants'} ({where}, {n['created'][:10]}): "

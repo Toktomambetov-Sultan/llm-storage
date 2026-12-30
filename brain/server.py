@@ -14,7 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,9 +31,11 @@ from .llm import LLMError
 from .memory import MemorySystem
 from .embed import ENGLISH_MODEL
 from .check import Checker
+from .playbook import Playbooks
 from .practice import Practice
 from .reflect import Reflection
 from .repos import RepoIndex, parse_name
+from .search import rpc as search_rpc
 from .sleep import AutoSleep
 from .store import Store
 
@@ -73,7 +75,8 @@ def init_state(load_model: bool = True) -> None:
     S.repos = RepoIndex(Embedder(load_model=load_model, model=ENGLISH_MODEL), lambda: code_ranker)
     S.agent.repos = S.repos
     S.backup = Backup(config.NOTES_DIR)
-    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup, S.reflect, S.practice)
+    S.playbooks = Playbooks(S.memory)
+    S.sleep = AutoSleep(S.memory, lambda: S.importer.running() or bool(S.agent.running_chats()), S.agent.llm, S.backup, S.reflect, S.practice, S.playbooks)
     S.memory.sync()
     # once the real embedding model is ready, re-embed every note with it
     S.embedder.on_ready(lambda: S.memory.reembed_missing())
@@ -310,6 +313,8 @@ async def send(cid: str, body: SendIn, request: Request):
     if len(text) > MAX_MESSAGE:
         raise HTTPException(413, f"The message is too long ({len(text):,} characters; the limit is {MAX_MESSAGE:,}).")
     try:
+        if at := request.scope.get("server"):
+            S.agent.base = f"http://127.0.0.1:{at[1]}"
         S.agent.start(cid, text)
     except RuntimeError:
         raise HTTPException(409, "This chat is still answering. Stop it or wait.")
@@ -572,6 +577,22 @@ async def practise_now():
     return r
 
 
+@app.get("/api/memory/playbooks")
+def playbooks():
+    """How we build things: the notes, and when they were last written."""
+    return S.playbooks.view()
+
+
+@app.post("/api/memory/playbooks")
+async def write_playbooks():
+    if S.playbooks.running:
+        raise HTTPException(409, "This is running already.")
+    try:
+        return await S.playbooks.run(S.agent.llm(), config.load_settings().memory_model)
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.post("/api/memory/notes/{nid}/confirm")
 def confirm_note(nid: str):
     """The user says a doubted note is still true."""
@@ -711,6 +732,22 @@ def agent_recall(body: RecallIn):
     out = S.bridge.recall(body.query, body.cwd, body.k, strict=body.hook, transcript=tr, **kw)
     out["ms"] = int((time.perf_counter() - t0) * 1000)
     return out
+
+
+@app.api_route("/api/agent/tools/{token}", methods=["GET", "POST", "DELETE"])
+async def agent_tools(token: str, request: Request):
+    """The search tool of a running answer, as an MCP server for the Claude Code process that writes it (search.py)."""
+    search = S.agent.searches.get(token)
+    if not search:
+        raise HTTPException(404, "No such answer.")
+    if request.method != "POST":
+        return Response(status_code=405)                # no stream of its own, and no session to end
+    try:
+        msg = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Not JSON.") from None
+    out = await search_rpc(search, msg)
+    return JSONResponse(out) if out else Response(status_code=202)
 
 
 class ActIn(BaseModel):

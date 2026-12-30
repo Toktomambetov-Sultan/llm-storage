@@ -199,7 +199,7 @@ class DeepSleep:
             if f"{a}|{b}" in checked or f"{b}|{a}" in checked:
                 continue
             na, nb = m.store.get_note(a), m.store.get_note(b)
-            if na and nb:
+            if na and nb and not N.is_playbook(na) and not N.is_playbook(nb):
                 out.append((na, nb, sim))
             if len(out) >= budget:
                 break
@@ -268,13 +268,14 @@ class AutoSleep:
     EVERY_H = 24
     CHECK_S = 300
 
-    def __init__(self, memory, busy, llm_of, backup=None, reflect=None, practice=None):
+    def __init__(self, memory, busy, llm_of, backup=None, reflect=None, practice=None, playbooks=None):
         self.memory = memory
         self.busy = busy              # () -> bool: an import runs or a chat is answering
         self.llm_of = llm_of
         self.backup = backup          # backup.Backup: the notes are committed after every sleep
         self.reflect = reflect        # reflect.Reflection: a deep sleep starts with a look back at how memory did
         self.practice = practice      # practice.Practice: after an automatic deep sleep, rehearse and check notes
+        self.playbooks = playbooks    # playbook.Playbooks: how things are built, written again in a deep sleep
         self.last_activity = time.time()
         self.task: asyncio.Task | None = None
         self.path = config.DATA_DIR / "sleep.json"
@@ -313,6 +314,8 @@ class AutoSleep:
         if deep:
             out.update(await DeepSleep(self.memory).run(self.llm_of(), s.memory_model,
                                                         clusters=3 if auto else 6, pairs=12 if auto else 24))
+            if self.playbooks:
+                out["playbooks"] = await self._playbooks(s, auto)
         if deep and auto and self.practice and s.daily_calls:
             out["practice"] = await self._practise(s)
         if self.backup:
@@ -328,6 +331,13 @@ class AutoSleep:
             return {"error": str(e)[:200]}
         return {k: len(v) if isinstance(v, list) else v for k, v in r.items()
                 if k in ("read", "helped", "misled", "lessons", "gaps", "answered", "calls", "error", "skipped")}
+
+    async def _playbooks(self, s, auto: bool) -> dict:
+        try:
+            r = await self.playbooks.run(self.llm_of(), s.memory_model, auto)
+        except Exception as e:  # noqa: BLE001 - this must not cost the sleep
+            return {"error": str(e)[:200]}
+        return {k: len(v) if isinstance(v, list) else v for k, v in r.items() if k in ("written", "changed", "calls", "skipped")}
 
     async def _practise(self, s) -> dict:
         try:

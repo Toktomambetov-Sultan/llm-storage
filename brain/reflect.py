@@ -41,7 +41,7 @@ from . import notes as N
 from .bridge import NOTE_CHARS, clean_prompt
 from .intuition import PERMISSION
 from .llm import LLMError
-from .notes import Note
+from .notes import PLAYBOOK_SOURCE, Note
 from .redact import redact
 from .sleep import _usable
 
@@ -520,7 +520,7 @@ class Reflection:
         weighed = set(self.data["weighed"])
         used = {l.id for r in self.rules() for l in r.links}
         ids = [i for i in self.store.q_ids("SELECT id FROM notes WHERE superseded_by='' AND kind!='rule' AND json_extract(data, '$.lasting')=1 "
-                                           "ORDER BY created DESC, id") if i not in used]
+                                           "AND source!=? ORDER BY created DESC, id", (PLAYBOOK_SOURCE,)) if i not in used]
         if not any(i not in weighed for i in ids):
             return
         # the ones weighed before too: a rule takes two conversations, and the second may only have come now

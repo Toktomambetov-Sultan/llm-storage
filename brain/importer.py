@@ -389,6 +389,7 @@ categories (the project name is a good one); context: one sentence on what the n
 why it matters; title: at most 8 words; importance: 0 to 1.
 {cue_rules}
 - lasting: true only if {lasting}.
+{gap}
 
 <known_notes>
 {known}
@@ -684,7 +685,7 @@ class Importer:
         self._usage(u)
         if out is None:
             return None
-        return [d for d in out.notes if d.content.strip()][:12]
+        return [d for d in out.notes if d.content.strip() and not d.about_gap][:12]
 
     def _usage(self, u: Usage) -> None:
         self.job["tokens"]["input"] += u.input_tokens + u.cache_read_tokens + u.cache_write_tokens

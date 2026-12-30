@@ -7,6 +7,7 @@ metrics live only here.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .notes import Note, link_origin, source_of
+from .notes import PLAYBOOK_SOURCE, Note, link_origin, source_of
 from .vectors import VectorIndex
 
 SCHEMA = """
@@ -60,12 +61,28 @@ FTS_BUDGET = 50_000
 
 
 # groups of situations, searched apart (memory.fitting). PRACTISED: requests learned by practice, for how the user
-# wants things done; IDLE: practised ones of a note that no longer says that
-HABIT, CHOICE, HOWTO, PRACTISED, IDLE = 1, 2, 3, 4, 5
+# wants things done; IDLE: practised ones of a note that no longer says that; FACT: the sentences of a note that
+# states facts; BOOK: those of a note on how a kind of thing is built (playbook.py). A note about ten things is close to none of them, so memory.look_up() compares each sentence
+HABIT, CHOICE, HOWTO, PRACTISED, IDLE, FACT, BOOK = 1, 2, 3, 4, 5, 6, 7
 OWN_CUES = [0, HABIT, CHOICE, HOWTO]
 
 
-def cue_group(kind: str, lasting: bool, practised: bool = False) -> int:
+CUE, LEARNED, SENTENCE = 0, 1, 2          # what a row of the cues table is (column "practised")
+FACTS_MAX = 12                            # sentences indexed per note
+_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+
+
+def sentences(kind: str, content: str) -> list[str]:
+    if kind != "semantic":
+        return []
+    return list(dict.fromkeys(x[:400] for s in _END.split(content) if len(x := " ".join(s.split())) >= 15))[:FACTS_MAX]
+
+
+def cue_group(kind: str, lasting: bool, practised: int = 0, source: str = "") -> int:
+    if practised == SENTENCE:
+        return FACT
+    if source == PLAYBOOK_SOURCE:
+        return BOOK
     if practised:
         return PRACTISED if lasting and kind != "rule" else IDLE
     return 0 if kind == "rule" else HABIT if lasting else CHOICE if kind == "decision" else HOWTO if kind == "procedural" else 0
@@ -138,6 +155,11 @@ class Store:
                     self.db.execute("UPDATE notes SET source=? WHERE id=?", (source_of(self.get_note(nid)), nid))
             if "practised" not in [r["name"] for r in self.db.execute("PRAGMA table_info(cues)")]:
                 self.db.execute("ALTER TABLE cues ADD COLUMN practised INTEGER DEFAULT 0")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:            # sentences were not indexed yet
+                for nid, text in self.db.execute("SELECT id, content FROM notes WHERE kind='semantic'").fetchall():
+                    self.db.executemany("INSERT OR IGNORE INTO cues(id, text, model, dim, practised) VALUES(?,?,'',0,?)",
+                                        [(nid, s, SENTENCE) for s in sentences("semantic", text)])
+                self.db.execute("PRAGMA user_version=1")
             if not self.db.execute("SELECT 1 FROM fts_rows LIMIT 1").fetchone():
                 self.db.execute("INSERT OR REPLACE INTO fts_rows SELECT id, rowid FROM notes_fts")
             for col in ("created", "last_accessed", "source"):
@@ -203,17 +225,17 @@ class Store:
                 self.db.execute("INSERT OR REPLACE INTO fts_rows VALUES(?,?)", (n.id, row))
             if vec is not None:
                 self.set_vector(n.id, vec, model)
-            texts = {**dict.fromkeys(n.practice, True), **dict.fromkeys(n.cues or [], False)}      # text -> learned by practice
+            texts = {**dict.fromkeys(sentences(n.kind, n.content), SENTENCE), **dict.fromkeys(n.practice, LEARNED), **dict.fromkeys(n.cues or [], CUE)}
             self._put_cues(n.id, texts)
             for t, practised in texts.items() if self._cues else []:
-                self._cues[1].regroup((n.id, t), cue_group(n.kind, n.lasting, practised))
+                self._cues[1].regroup((n.id, t), cue_group(n.kind, n.lasting, practised, source_of(n)))
             self.db.execute("DELETE FROM links WHERE src=?", (n.id,))
             self.db.executemany("INSERT OR REPLACE INTO links VALUES(?,?,?,?,?)",
                                 [(n.id, l.id, l.why, l.weight, l.by) for l in n.links])
 
-    def _put_cues(self, note_id: str, texts: dict[str, bool]) -> None:
-        """The situations of a note. New ones get their vector from set_cue_vectors()."""
-        have = {r[0]: bool(r[1]) for r in self.db.execute("SELECT text, practised FROM cues WHERE id=?", (note_id,))}
+    def _put_cues(self, note_id: str, texts: dict[str, int]) -> None:
+        """The situations and sentences of a note. New ones get their vector from set_cue_vectors()."""
+        have = {r[0]: int(r[1] or 0) for r in self.db.execute("SELECT text, practised FROM cues WHERE id=?", (note_id,))}
         for t in have.keys() - texts.keys():
             self.db.execute("DELETE FROM cues WHERE id=? AND text=?", (note_id, t))
             if self._cues:
@@ -231,19 +253,19 @@ class Store:
                 v, dim = np.asarray(v, dtype=np.float32), int(v.shape[0])
                 cur = self.db.execute("UPDATE cues SET model=?, dim=?, vec=? WHERE id=? AND text=?", (model, dim, v.tobytes(), nid, text))
                 if cur.rowcount and self._cues and self._cues[0] == (model, dim):
-                    r = self.db.execute("SELECT n.kind, json_extract(n.data, '$.lasting'), c.practised FROM notes n JOIN cues c ON c.id=n.id WHERE n.id=? AND c.text=?", (nid, text)).fetchone()
-                    self._cues[1].put((nid, text), v, cue_group(r[0], bool(r[1]), bool(r[2])) if r else 0)
+                    r = self.db.execute("SELECT n.kind, json_extract(n.data, '$.lasting'), c.practised, n.source FROM notes n JOIN cues c ON c.id=n.id WHERE n.id=? AND c.text=?", (nid, text)).fetchone()
+                    self._cues[1].put((nid, text), v, cue_group(r[0], bool(r[1]), r[2], r[3]) if r else 0)
 
     def cue_index(self, model: str, dim: int) -> VectorIndex:
         """The vectors of the situations, in memory, like index()."""
         with self.lock:
             if not self._cues or self._cues[0] != (model, dim):
-                rows = self.db.execute("SELECT c.id, c.text, c.vec, n.kind, json_extract(n.data, '$.lasting'), c.practised FROM cues c JOIN notes n ON n.id=c.id "
+                rows = self.db.execute("SELECT c.id, c.text, c.vec, n.kind, json_extract(n.data, '$.lasting'), c.practised, n.source FROM cues c JOIN notes n ON n.id=c.id "
                                        "WHERE c.model=? AND c.dim=?", (model, dim)).fetchall()
                 ix = VectorIndex(dim, len(rows) + len(rows) // 20 + 256)
                 if rows:
                     ix.put_many([(r[0], r[1]) for r in rows], np.frombuffer(b"".join(r[2] for r in rows), dtype=np.float32).reshape(-1, dim),
-                                [cue_group(r[3], bool(r[4]), bool(r[5])) for r in rows])
+                                [cue_group(r[3], bool(r[4]), r[5], r[6]) for r in rows])
                 self._cues = ((model, dim), ix)
             return self._cues[1]
 

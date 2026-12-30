@@ -24,6 +24,9 @@ answers from those.
   misled, and turns your corrections into rules that new sessions start with.
 - **Practice in idle time:** Brain rehearses with your past requests so that the right note comes to mind, and
   compares notes about a project with its code. See [Practice](#practice-and-checking-notes).
+- **How we build things:** Brain writes one note for each kind of project on how you build it, and follows it when
+  you start something similar. See [Your way of building](#your-way-of-building).
+- **Search again:** in Brain's own chat, Claude searches memory in other words before it says it doesn't know.
 - **Metrics:** every turn records the tokens sent, the size the whole conversation would have
   been, latency, cost, and what was recalled and written. Compare memory-on chats with
   memory-off chats (the baseline) on the Metrics page.
@@ -247,6 +250,28 @@ Of 25 off-topic prompts, 5 got something. Five of the seven missed requests in t
 pushing without asking. Such notes are held back on purpose, unless you made it a rule for the project. The last
 row stays low: most of those "corrections" turned out to be a new wish, which no older note could have told.
 
+## Finding what you didn't spell out
+
+A long note with ten facts has one vector, an average of all ten, so "where do I live?" could miss the one sentence
+about the city. Each sentence of a fact note is therefore searched by itself as well. In Brain's chat, Claude also has a
+search tool: when the recalled notes don't answer the message, it searches in other words, up to 4 times, before
+it says it doesn't know. The memory inspector shows each search. A message that needs no search is not slower; one
+that does takes roughly 4 to 12 seconds longer. That Brain could not find something is never saved as a memory.
+
+## Your way of building
+
+During deep sleep (also Memory page → *How we build things*, or `brain style --now`) Brain sorts its notes on finished
+work into at most 8 kinds of projects, such as web apps or slide decks, and writes one note for each: tools,
+structure, look, steps, and what you corrected before.
+
+- Every line names the notes it comes from, and is dropped when they are gone. Nothing that sounds like a permission
+  gets in.
+- It comes up when you ask for something new of that kind. In Claude Code a clear request gets it with the prompt;
+  for an unclear one, the second thought picks it a few seconds later. In Brain's chat, Claude looks it up.
+- It is written again after 8 new or changed notes. One that you edited stays as you wrote it, and one that you
+  deleted does not come back.
+- With Haiku as the memory model, Sonnet writes these notes (one call for each kind), because Haiku left out too much.
+
 ## Practice and checking notes
 
 Once a day, after its automatic deep sleep, Brain uses the idle time (also Memory page → Sleep → *Practise*, or
@@ -379,7 +404,7 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             redact (secrets are removed on save), linking (links for many notes in one call),
             vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep),
             reflect (looking back: verdicts, rules, open questions), practice (rehearsing with past requests),
-            check (notes against the code), thought (what matters for a whole job), intuition (the situations a note
+            check (notes against the code), playbook (how we build things), search (the chat's search tool), thought (what matters for a whole job), intuition (the situations a note
             matters in), actions (what a tool call says about the work), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/

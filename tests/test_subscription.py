@@ -162,3 +162,17 @@ def test_transcript_and_find_claude(monkeypatch, tmp_path):
     exe.write_text("")
     monkeypatch.setenv("BRAIN_CLAUDE_BIN", str(exe))
     assert find_claude() == str(exe)
+
+
+def test_claude_code_gets_the_search_tool_and_nothing_else(sub):
+    c, calls, _ = sub
+    cid = c.post("/api/chats", json={}).json()["id"]
+    send(c, cid, "Where do I live?")
+    args = next(x["args"] for x in calls() if "stream-json" in x["args"])
+    url = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["brain"]["url"]
+    assert url.startswith("http://127.0.0.1:") and "/api/agent/tools/" in url
+    assert args[args.index("--allowedTools") + 1] == "mcp__brain__search_memory" and args[args.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in args and c.post(url[url.index("/api"):], json={}).status_code == 404, "over with the answer"
+    off = c.post("/api/chats", json={"memory_on": False}).json()["id"]
+    send(c, off, "Where do I live?")
+    assert "--allowedTools" not in [x["args"] for x in calls() if "stream-json" in x["args"]][-1]

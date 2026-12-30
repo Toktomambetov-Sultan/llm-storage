@@ -13,7 +13,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from .intuition import PERMISSION
-from .notes import Note
+from .notes import Note, is_playbook
 
 HABITS_MAX = 140                   # notes on how the user wants things done; of more, those most like the request
 PROJECT_MAX = 60                   # other notes of the project, those most like the request
@@ -66,7 +66,7 @@ async def think(memory, llm, model: str, request: str, project: str, notes: list
     if not notes:
         return []
     out, _ = await llm._structured(PROMPT.format(
-        notes="\n".join(f"{i}. {n.title}" for i, n in enumerate(notes)),
+        notes="\n".join(f"{i}. {n.title}" + (f" (for: {'; '.join(n.cues[:6])})" if is_playbook(n) else "") for i, n in enumerate(notes)),
         where=f" (project {project})" if project else "", request=request[:1500]), Picks, model)
     picked = dict.fromkeys(i for i in (out.notes if out else []) if 0 <= i < len(notes))
     return [notes[i] for i in picked][:6]

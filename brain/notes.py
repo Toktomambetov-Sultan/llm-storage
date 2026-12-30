@@ -153,6 +153,7 @@ class Note:
 
 
 REFLECTION_SOURCE = "Learned by reflection"
+PLAYBOOK_SOURCE = "How we build things"
 
 
 def source_of(n: Note) -> str:
@@ -160,6 +161,8 @@ def source_of(n: Note) -> str:
     o = n.origin or {}
     if o.get("app") == "reflection":
         return REFLECTION_SOURCE
+    if o.get("app") == "playbook":
+        return PLAYBOOK_SOURCE
     if o.get("app") == "sleep":
         return "Drawn during sleep"
     if o.get("app") == "troubleshooting":
@@ -172,6 +175,11 @@ def source_of(n: Note) -> str:
             return p                       # claude.ai, claude.ai memory, Claude Design · <project>
         return f"claude.ai · {p}" if p else "claude.ai"
     return "Chats here"
+
+
+def is_playbook(n: Note) -> bool:
+    """A note on how the user and the assistant build one kind of thing, written during sleep (playbook.py)."""
+    return (n.origin or {}).get("app") == "playbook"
 
 
 def to_markdown(n: Note) -> str:

@@ -9,6 +9,7 @@
   brain rule                           the rules in force
   brain reflect [--now]                what Brain learned from how it did (--now: look back now)
   brain practice [--now]               how well the right notes come up, and notes that may be out of date
+  brain style [--now]                  how you build each kind of project (--now: write it from your notes now)
   brain learn TRANSCRIPT [--now]       queue a Claude Code session to be learned (--now: don't wait)
   brain hook install|uninstall|status [--settings FILE]
                                        wire the Claude Code hook into ~/.claude/settings.json
@@ -239,6 +240,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--now", action="store_true")
     p = sub.add_parser("practice", help="how well the right notes come up, and notes the code speaks against; --now practises now")
     p.add_argument("--now", action="store_true")
+    p = sub.add_parser("style", help="how you build each kind of project; --now writes it from your notes now")
+    p.add_argument("--now", action="store_true")
     p = sub.add_parser("hook", help="wire the Claude Code hook")
     p.add_argument("action", choices=["install", "uninstall", "status"])
     p.add_argument("--settings", help="settings file (default ~/.claude/settings.json)")
@@ -314,6 +317,15 @@ def main(argv: list[str] | None = None) -> None:
         for n in v["doubted"]:
             print(f"May be out of date: {n['title']} [{n['source']}]\n  The code now: {n['doubt']}")
         print(f"{sum(v['today'].values())} of {v['limit']} model calls used today.")
+    elif a.cmd == "style":
+        if a.now:
+            r = call("POST", "/api/memory/playbooks", {}, timeout=900)
+            print(r.get("skipped") or f"Wrote {len(r['written'])} note(s), updated {len(r['changed'])}, with {r['calls']} model call(s).")
+        v = call("GET", "/api/memory/playbooks")
+        for n in v["notes"]:
+            print(f"{n['title']} [{n['id']}]" + (" (edited by you)" if n["by_hand"] else ""))
+        if not v["notes"]:
+            print("Nothing written yet: it happens during deep sleep, or with `brain style --now`.")
     elif a.cmd == "learn":
         if a.transcript:
             r = call("POST", "/api/agent/learn", {"transcript": str(Path(a.transcript).resolve()), "final": a.now})

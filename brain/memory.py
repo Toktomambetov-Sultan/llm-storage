@@ -27,14 +27,14 @@ from pathlib import Path
 
 import numpy as np
 
-from . import intuition
+from . import intuition, playbook
 from . import notes as N
 from .embed import Embedder
 from .linking import batch_links
 from .llm import LinkDecision, NoteDraft, Usage
 from .notes import Note
 from .redact import redact, scrub
-from .store import CHOICE, HABIT, HOWTO, OWN_CUES, PRACTISED, Store
+from .store import BOOK, CHOICE, FACT, HABIT, HOWTO, OWN_CUES, PRACTISED, Store
 
 
 MIN_RECALL_SCORE = 0.12
@@ -42,6 +42,10 @@ SIMILAR_LINK = 0.5        # activation a link made only because two notes are cl
 NEAR_MAX = 50             # sleep looks at this many nearest neighbours of a new note
 SIMILAR_MAX = 25          # a note with this many links gets no more only for being close to another
 LIST_MAX = 500
+BOOK_FITS, BOOK_LEAD = 0.5, 0.08     # how like a request a note on building that kind of thing must be, and by how much more than the next kind:
+                           # the wrong kind is worse than none, and a second thought (thought.py) sorts out the unclear ones
+HOW_WE = re.compile(r"\bhow (?:we|the user|they) (?:builds?|makes?|writes?|creates?)\b", re.I)
+LOOK_POOL, LOOK_CHARS = 14, 160      # sentences the re-ranker reads for one worded search, and how much of each
 RERANK_WEIGHT = 0.7
 RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
 
@@ -201,7 +205,7 @@ class MemorySystem:
                     v = vecs.get(n.id)
                     self.store.upsert_note(n, v, "" if v is None else self.embedder.name_for(v))
                     self.store.set_file(n.id, *on_disk[n.id])
-                    if n.cues or n.practice:
+                    if n.cues or n.practice or n.kind == "semantic":
                         self.embed_cues(n.id)
             added += len(part) - len(old)
             changed += len(old)
@@ -263,11 +267,12 @@ class MemorySystem:
         with self.store.batch():
             self.store.upsert_note(n, vec, "" if vec is None else self.embedder.name_for(vec))
             self.store.set_file(n.id, st.st_mtime_ns, st.st_size)
-        if n.cues or n.practice:
+        if n.cues or n.practice or n.kind == "semantic":
             self.embed_cues(n.id)
 
     @_locked
-    def delete(self, note_id: str) -> bool:
+    def delete(self, note_id: str, into: str = "") -> bool:
+        """into: the note that has absorbed it."""
         n = self.store.get_note(note_id)
         if not n:
             return False
@@ -276,7 +281,13 @@ class MemorySystem:
             other = self.store.get_note(r["src"])
             if other:
                 other.links = [l for l in other.links if l.id != note_id]
-                self.save(other, reembed=False)
+                if N.is_playbook(other) and playbook.forget_source(other, note_id, into):
+                    if not other.origin["lines"]:
+                        self.delete(other.id)             # nothing it was drawn from is left
+                        continue
+                    self.save(other)
+                else:
+                    self.save(other, reembed=False)
         N.delete_note_file(self.notes_dir, note_id)
         self.store.delete_note(note_id)
         return True
@@ -306,12 +317,13 @@ class MemorySystem:
         return out
 
     def fitting(self, texts: list[str], project: str = "", exclude=(), habits: int = 3, choices: int = 2, howtos: int = 0,
-                stricter: float = 0.0, own_choices: bool = False) -> list[Recalled]:
+                stricter: float = 0.0, own_choices: bool = False, books: bool = True) -> list[Recalled]:
         """Notes that matter in this situation although the words don't show it. Searched apart from the rest, for
         among hundreds of facts about a topic a preference never comes first:
           habits   how the user generally wants things done, wherever it was said
           choices  what they decided before in a similar case, in this project (without one: anywhere, if closer)
           howtos   how something is done in this project
+          books    how they build this kind of thing (playbook.py), when the first text asks for a new one
         own_choices: no decision of another project, not even one that is said to hold for all work"""
         limits = self.embedder.situation_thresholds
         texts = [t for t in texts if t.strip()]
@@ -320,6 +332,10 @@ class MemorySystem:
         vecs = self.embedder.embed(texts)
         ix = self.store.cue_index(self.embedder.name, self.embedder.dim)
         out, seen = [], set(exclude)
+        # in another alphabet this match is wrong too often (2 of 5 in Russian), so that is left to the second thought
+        if books and not any(c.isalpha() and c > "\u024f" for c in texts[0][:300]) and intuition.starts_work(texts[0]) and (hit := self.book_for(vecs, BOOK_FITS, BOOK_LEAD)) and hit[0].id not in seen:
+            out.append(Recalled(hit[0], hit[1], via="situation", path=[hit[0].id], cue=hit[2], fit=hit[1]))
+            seen |= {hit[0].id, *hit[0].link_ids()}            # it says what these say
         for group, k, least in ((HABIT, habits, limits[0]), (CHOICE, choices, limits[1] + (0 if project else 0.12)), (HOWTO, howtos, limits[0])):
             if not k:
                 continue
@@ -344,6 +360,69 @@ class MemorySystem:
                 if not k:
                     break
         return out
+
+    def book_for(self, vecs, least: float, lead: float = 0.0) -> tuple[Note, float, str] | None:
+        """The note on how the kind of thing is built that the texts are about, with its closest situation."""
+        ix = self.store.cue_index(self.embedder.name, self.embedder.dim)
+        best: dict[str, tuple[float, str]] = {}
+        for v in vecs:
+            for (nid, cue), s in ix.search(v, 60, [BOOK]) if v.shape[0] == ix.dim else ():
+                if s > best.get(nid, (0.0, ""))[0]:
+                    best[nid] = (s, cue)
+        top = sorted(best.items(), key=lambda x: -x[1][0])
+        if not top or top[0][1][0] < least or (len(top) > 1 and top[0][1][0] - top[1][1][0] < lead):
+            return None
+        n = self.store.get_note(top[0][0])
+        return (n, *top[0][1]) if n and not n.superseded_by else None
+
+    def look_up(self, searches: list[str], exclude=(), k: int = 14, facts: int = 3, notes: int = 2) -> list[Recalled]:
+        """Notes that answer searches somebody worded on purpose (the chat's search tool, an agent's recall). For each:
+          facts   the ones with a sentence that says it. The nearest sentences are read by the re-ranker, which is
+                  what tells "based in Lisbon" from other sentences on places and users
+          notes   the ones about it as a whole: by meaning, words and situation"""
+        searches = [s.strip()[:300] for s in dict.fromkeys(searches) if s.strip()][:6]
+        if not searches or not self.store.has_notes():
+            return []
+        ix = self.store.cue_index(self.embedder.name, self.embedder.dim)
+        gone, lists = set(exclude), []
+
+        def current(ids, most: int) -> list[Note]:
+            out = []
+            for i in ids:
+                if len(out) >= most:
+                    break
+                if i not in gone and (n := self.store.get_note(i)) and not n.superseded_by:
+                    out.append(n)
+            return out
+
+        for text in searches:
+            v = self.embedder.embed_query(text)
+            if v.shape[0] != ix.dim:
+                return []                                      # the model became ready just now
+            line: dict[str, tuple[str, float]] = {}            # note -> its sentence closest to the search
+            for (nid, s), sim in ix.search(v, LOOK_POOL * 4, [FACT]) if facts else []:
+                line.setdefault(nid, (s, sim))
+            pool = current(line, LOOK_POOL)
+            rel = self.reranker.scores(text, [line[n.id][0][:LOOK_CHARS] for n in pool]) if self.reranker is not None and self.reranker.ready else None
+            said = [Recalled(n, line[n.id][1] if rel is None else rel[i], vector=line[n.id][1], via="search", path=[n.id],
+                             relevance=None if rel is None else rel[i], cue=text) for i, n in enumerate(pool)]
+            rank: dict[str, float] = {}
+            for ids in ([i for i, _ in self.vector_search(v, 12)], [i for i, _ in self.store.fts(text, 8)], list(self.cue_search(v, 8))) if notes else ():
+                for i, nid in enumerate(ids):
+                    rank[nid] = rank.get(nid, 0.0) + 1 / (4 + i)
+            best = max(rank.values(), default=1.0)
+            whole = [Recalled(n, 0.5 * rank[n.id] / best, via="search", path=[n.id], cue=text) for n in current(sorted(rank, key=rank.get, reverse=True), notes)]
+            if notes and HOW_WE.search(text) and (hit := self.book_for([v], 0.0)) and hit[0].id not in gone:
+                whole = [Recalled(hit[0], 1.0, via="search", path=[hit[0].id], cue=text), *(r for r in whole if r.note.id != hit[0].id)][:notes]
+                said, pool = [], []                            # asked by name: it goes first
+                lists.append(whole)
+                continue
+            lists.append(sorted(said, key=lambda r: -r.score)[:facts] + whole)
+        found: dict[str, Recalled] = {}
+        for i in range(facts + notes):                         # the best of every search first
+            for r in (x[i] for x in lists if i < len(x)):
+                found.setdefault(r.note.id, r)
+        return list(found.values())[:k]
 
     def neighbours(self, text: str, k: int, exclude: set | None = None) -> list[tuple[Note, float]]:
         qv = self.embedder.embed_one(text)
@@ -492,7 +571,7 @@ class MemorySystem:
             return [], usage                  # "thanks", "ok": nothing to remember, so no model call
         drafts, u = await llm.extract_notes(redact(user), redact(assistant), known, model)
         usage.add(u)
-        events, u = await self._add_drafts(llm, [d for d in drafts if d.content.strip()], chat_id, model, link_k, evolution)
+        events, u = await self._add_drafts(llm, [d for d in drafts if d.content.strip() and not d.about_gap], chat_id, model, link_k, evolution)
         usage.add(u)
         return events, usage
 
@@ -545,7 +624,7 @@ class MemorySystem:
         if link_k > 0:
             for nid, s in self.vector_search(vec, link_k * 2):
                 n = self.store.get_note(nid)
-                if n and not n.superseded_by:
+                if n and not n.superseded_by and not N.is_playbook(n):
                     cands.append((n, s))
                 if len(cands) >= link_k:
                     break
@@ -740,7 +819,7 @@ class MemorySystem:
     def _merge(self, aid: str, bid: str) -> dict | None:
         # read now: earlier merges in this sleep have changed notes
         a, b = self.store.get_note(aid), self.store.get_note(bid)
-        if not a or not b or a.superseded_by or b.superseded_by:
+        if not a or not b or a.superseded_by or b.superseded_by or N.is_playbook(a) or N.is_playbook(b):
             return None
         # a rule stays a rule: sessions start with it. Two that hold in different places are not the same
         rule = [n.kind == "rule" for n in (a, b)]
@@ -760,7 +839,7 @@ class MemorySystem:
         keep.links = [l for l in keep.links if l.id != drop.id]
         keep.history.append({"at": N.now_iso(), "what": f"absorbed duplicate {drop.id} during sleep", "before": drop.content})
         self.save(keep)
-        self.delete(drop.id)
+        self.delete(drop.id, into=keep.id)
         return {"kept": keep.id, "dropped": drop.id, "title": keep.title}
 
     # ---------------- views ----------------

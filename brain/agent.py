@@ -20,6 +20,8 @@ from . import config, intuition
 from .claude_code import ClaudeCodeLLM, SubscriptionInfo
 from .llm import ANSWER_SYSTEM, ClaudeLLM, DemoLLM, LLMError, Usage
 from .memory import MemorySystem
+from .search import SYSTEM as SEARCH_SYSTEM
+from .search import Search
 from .repos import render as render_sources
 from .store import Store
 
@@ -64,6 +66,8 @@ class Agent:
         self._cc: ClaudeCodeLLM | None = None
         self.repos = None                 # repos.RepoIndex: indexed GitHub repositories (set by the app)
         self.reflect = None               # reflect.Reflection: rules on how this user wants to be helped (set by the app)
+        self.base = ""                    # this app's own address, for the search tool of Claude Code (set by the app)
+        self.searches: dict[str, Search] = {}      # token -> the search of an answer being written
         self.learn = True                 # off for benchmark questions: answer from memory, write nothing
 
     # ---------------- which model ----------------
@@ -233,7 +237,15 @@ class Agent:
         msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources, rules)
         shown = [{**h, "text": h["text"][:600]} for h in sources]        # what the page shows and the chat keeps
         window = msgs[:-1]
-        ctx_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in msgs)
+        search = None
+        if memory_on and s.recall_k and llm.mode != "demo" and (llm.mode == "live" or self.base):
+            def found(entry: dict, notes: list) -> None:
+                t.emit({"type": "search", **entry, "items": [r.to_dict() for r in notes]})
+            search = Search(self.memory, {r.note.id for r in recalled} | {n.id for n in rules}, found)
+            search.url = f"{self.base}/api/agent/tools/{search.token}"
+            self.searches[search.token] = search
+        system = ANSWER_SYSTEM + (SEARCH_SYSTEM if search else "")
+        ctx_tokens = est_tokens(system) + sum(est_tokens(m["content"]) for m in msgs)
         full_tokens = est_tokens(ANSWER_SYSTEM) + sum(est_tokens(m["content"]) for m in history) + est_tokens(text)
         t.emit({"type": "recall", "items": [r.to_dict() for r in recalled], "sources": shown, "ms": recall_ms, "memory_on": memory_on,
                 "short_term": {"messages": len(window), "tokens": sum(est_tokens(m["content"]) for m in window),
@@ -258,7 +270,7 @@ class Agent:
             if llm.mode == "demo":
                 stream = llm.stream_answer(ANSWER_SYSTEM, msgs, model, s.effort, recalled=[(r.note, r.score) for r in recalled])
             else:
-                stream = llm.stream_answer(ANSWER_SYSTEM, msgs, model, s.effort)
+                stream = llm.stream_answer(system, msgs, model, s.effort, search=search)
             async for ev in stream:
                 if ev.type in ("thinking", "text") and first_ms is None:
                     first_ms = int((time.perf_counter() - t0) * 1000)
@@ -283,12 +295,20 @@ class Agent:
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             error = {"message": f"Unexpected error: {e}", "kind": "unknown"}
+        finally:
+            if search:
+                search.closed = True
+                self.searches.pop(search.token, None)
+                recalled += search.found
 
         latency = int((time.perf_counter() - t0) * 1000)
         full = "".join(answer)
         meta = {"streaming": False, "model": model_label, "thinking": "".join(thinking),
                 "latency_ms": latency, "first_token_ms": first_ms, "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens, "stop_reason": stop_reason}
+        if search and search.log:
+            meta["searches"] = search.log
+            meta["recalled"] = [r.to_dict() for r in recalled]
         if error:
             meta["error"] = error
         if stop_reason == "stopped":

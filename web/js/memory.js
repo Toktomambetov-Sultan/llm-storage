@@ -158,6 +158,10 @@ const MemoryPage = {
         <summary>${icon('play')}<b>Practice</b><span class="meta grow" id="m-practice-line">Looking…</span>${icon('down', 'fold')}</summary>
         <div class="reflect-body" id="m-practice-body"></div>
       </details>
+      <details class="reflect" id="m-style"${this.styleOpen ? ' open' : ''}>
+        <summary>${icon('spark')}<b>How we build things</b><span class="meta grow" id="m-style-line">Looking…</span>${icon('down', 'fold')}</summary>
+        <div class="reflect-body" id="m-style-body"></div>
+      </details>
       <div class="toolbar">
         <div class="search">${icon('search')}<input type="search" id="m-q" placeholder="Search notes" aria-label="Search notes" value="${esc(this.q)}"></div>
         <div class="seg" role="group" aria-label="Kind">${[['', 'All'], ...KINDS.map(k => [k, cap(k)])].map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${this.kind === k}" title="${KIND_HELP[k] || 'Every kind'}">${l}</button>`).join('')}</div>
@@ -188,9 +192,11 @@ const MemoryPage = {
     $('#m-reflect').ontoggle = e => { this.reflectOpen = e.target.open; };
     $('#m-rules').ontoggle = e => { this.rulesOpen = e.target.open; };
     $('#m-practice').ontoggle = e => { this.practiceOpen = e.target.open; };
+    $('#m-style').ontoggle = e => { this.styleOpen = e.target.open; };
     this.refresh();
     this.loadReflection();
     this.loadPractice();
+    this.loadStyle();
   },
 
   // ---- practice: rehearsing with past requests, and checking notes against the code ----
@@ -240,6 +246,37 @@ const MemoryPage = {
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }
     this.loadPractice();
+  },
+
+  // ---- how we build things: one note for each kind of project ----
+  async loadStyle() {
+    const line = $('#m-style-line');
+    if (!line) return;
+    let v;
+    try { v = await App.api('GET', '/api/memory/playbooks'); }
+    catch (e) { line.textContent = e.message; return; }
+    if (!document.contains(line)) return;
+    const s = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+    line.textContent = v.notes.length ? `${s(v.notes.length, 'kind')} of project.${v.last ? ` Last written ${App.when(v.last.at)}.` : ''}` : 'Brain writes down how you build each kind of project, from your finished work. Nothing yet.';
+    const body = $('#m-style-body');
+    body.innerHTML = `
+      <p class="meta">One note for each kind of project: tools, structure, look, steps, and what you corrected before. Every line comes from your notes. It comes up when you start something similar, and deep sleep keeps it up to date. If you edit one, Brain leaves it as you wrote it.</p>
+      ${v.notes.length ? `<div class="rf-list">${v.notes.map(n => `<div class="pr-doubt"><button class="rf-note" data-note="${n.id}">${esc(n.title)}</button><p class="meta">From ${s(n.sources, 'note')}${n.by_hand ? ', edited by you' : ''}. Updated ${App.when(n.updated)}.</p></div>`).join('')}</div>` : ''}
+      <div class="row"><button id="m-style-now"${v.running ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Writing…' : `${icon('spark')} ${v.notes.length ? 'Update now' : 'Write now'}`}</button><span class="meta">Takes about a minute and up to 9 model calls</span></div>`;
+    $$('[data-note]', body).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
+    $('#m-style-now').onclick = () => this.writeStyle();
+  },
+
+  async writeStyle() {
+    const b = $('#m-style-now');
+    b.disabled = true; b.innerHTML = '<span class="spinner"></span> Writing…';
+    $('#m-style-line').textContent = 'Reading how your finished work was built…';
+    try {
+      const r = await App.api('POST', '/api/memory/playbooks'), n = (r.written?.length || 0) + (r.changed?.length || 0);
+      App.flash(r.skipped || (n ? `Wrote ${n} note${n === 1 ? '' : 's'} on how you build things` : 'Not enough notes about finished work yet'));
+      App.poll(); this.refresh();
+    } catch (e) { App.flash(e.message, { bad: true }); }
+    this.loadStyle();
   },
 
   // ---- reflection: what Brain learned from looking back at how it did ----
@@ -463,6 +500,7 @@ const MemoryPage = {
       if (r.reflection?.lessons) parts.push(`${r.reflection.lessons} rule${r.reflection.lessons === 1 ? '' : 's'} learned`);
       if (r.reflection) this.loadReflection();
       this.loadPractice();
+      this.loadStyle();
       App.flash((parts.length ? 'Sleep: ' + parts.join(', ') : 'Sleep: memory is already tidy') + (r.skipped ? ` (${r.skipped})` : ''));
       App.poll(); this.refresh();
     } catch (e) { App.flash(e.message, { bad: true }); }
