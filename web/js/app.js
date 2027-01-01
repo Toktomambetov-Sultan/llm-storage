@@ -466,7 +466,7 @@ const App = {
         <label class="check-row"><input type="checkbox" id="s-evo" ${s.evolution ? 'checked' : ''}><span>Memory evolution<br><small class="meta">A new note may update the context and tags of notes it links to (A-MEM).</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-asleep" ${s.auto_sleep ? 'checked' : ''}><span>Sleep on its own<br><small class="meta">Once a day, after 30 minutes with nothing happening: merge duplicates and link close notes.</small></span></label>
         <label class="check-row"><input type="checkbox" id="s-adeep" ${s.auto_deep_sleep ? 'checked' : ''}><span>Deep sleep<br><small class="meta">Then also turn related events into lasting facts and retire facts that newer ones contradict. A few calls to the memory model.</small></span></label>
-        <label class="check-row"><input type="checkbox" id="s-reflect" ${s.auto_reflect ? 'checked' : ''}><span>Reflect<br><small class="meta">With every deep sleep, look back at recent answers: notes that misled get weaker, and your corrections become lessons that new sessions start with.</small></span></label>
+        <label class="check-row"><input type="checkbox" id="s-reflect" ${s.auto_reflect ? 'checked' : ''}><span>Adapt and reflect<br><small class="meta">Learn from each message how you want to be helped, show every change, and look back once a day at which notes helped or misled.</small></span></label>
       </div>
       <div class="set-sec"><h4>Claude Code sessions</h4>
         <p class="meta">With the hook installed (<code>brain hook install</code>), every Claude Code session on this computer can use this memory.</p>

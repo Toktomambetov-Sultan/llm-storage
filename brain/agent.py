@@ -66,6 +66,7 @@ class Agent:
         self._cc: ClaudeCodeLLM | None = None
         self.repos = None                 # repos.RepoIndex: indexed GitHub repositories (set by the app)
         self.reflect = None               # reflect.Reflection: rules on how this user wants to be helped (set by the app)
+        self.adapt = None                 # adapt.Adapt: learns how the user wants to be helped from each message (set by the app)
         self.base = ""                    # this app's own address, for the search tool of Claude Code (set by the app)
         self.searches: dict[str, Search] = {}      # token -> the search of an answer being written
         self.learn = True                 # off for benchmark questions: answer from memory, write nothing
@@ -195,6 +196,16 @@ class Agent:
         msgs.append({"role": "user", "content": content})
         return msgs
 
+    async def _adapt(self, t: Turn, llm, model: str, text: str, last: str, cid: str, final: dict | None) -> Usage | None:
+        try:
+            change, u = await self.adapt.look(llm, model, text, last, cid)
+        except Exception:  # noqa: BLE001 - the next message is another chance
+            return
+        if change and final:
+            self.store.update_message(final["id"], meta={"adapted": change})
+            t.emit({"type": "adapted", "change": change})
+        return u
+
     # ---------------- the turn ----------------
     async def _run(self, t: Turn, text: str, prev: Turn | None) -> None:
         cid = t.chat_id
@@ -234,6 +245,8 @@ class Agent:
                     t.emit({"type": "warning", "message": f"Searching the repositories failed: {e}"})
             recall_ms = int((time.perf_counter() - r0) * 1000)
         rules = await asyncio.to_thread(self.reflect.at_start) if memory_on and self.reflect and llm.mode != "demo" else []
+        if memory_on and self.adapt and llm.mode != "demo":
+            rules = rules + self.adapt.here(cid)               # the newest last: what was said here counts most
         msgs = self.build_context(history, text, recalled, memory_on, s.short_term_messages, sources, rules)
         shown = [{**h, "text": h["text"][:600]} for h in sources]        # what the page shows and the chat keeps
         window = msgs[:-1]
@@ -341,6 +354,12 @@ class Agent:
                             "full_history_tokens": full_tokens, "recall_ms": recall_ms}})
         t.answer_done = True
 
+        # ---- what this message says about how to help; while the notes are written
+        adapting = None
+        if memory_on and not error and self.learn and self.adapt and s.auto_reflect:
+            last = next((m["content"] for m in reversed(history) if m["role"] == "assistant"), "")
+            adapting = asyncio.create_task(self._adapt(t, llm, s.memory_model, text, last, cid, final))
+
         # ---- memorize: after the answer, in order per chat; a stop skips the answer's part
         try:
             if memory_on and not error and self.learn:
@@ -349,6 +368,9 @@ class Agent:
                         await asyncio.shield(prev.task)
                     except BaseException:  # noqa: BLE001
                         pass
+                if adapting:
+                    await asyncio.wait([adapting])
+                wish = (self.store.get_message(asst["id"]) or {}).get("meta", {}).get("adapted") or {}
                 lock = self.memorize_locks.setdefault(cid, asyncio.Lock())
                 async with lock:
                     t.emit({"type": "phase", "phase": "memorize"})
@@ -356,7 +378,7 @@ class Agent:
                     known = [r.note for r in recalled]
                     events, mu = await self.memory.memorize(
                         llm, text, "" if stop_reason == "stopped" else full, cid, s.memory_model,
-                        s.link_k, s.evolution, known)
+                        s.link_k, s.evolution, known, wish.get("rule", ""))
                     mem_ms = int((time.perf_counter() - m0) * 1000)
                     mcost = price(s.memory_model if llm.mode == "live" else "", mu)
                     written = sum(1 for e in events if e["type"] in ("created", "merged"))
@@ -376,6 +398,13 @@ class Agent:
             traceback.print_exc()
             t.emit({"type": "warning", "message": f"Couldn't write to memory: {e}"})
         finally:
+            if adapting:
+                try:
+                    if (u := await asyncio.shield(adapting)):
+                        self.store.add_turn_memory(asst["id"], u.input_tokens + u.cache_read_tokens + u.cache_write_tokens, u.output_tokens,
+                                                   price(s.memory_model if llm.mode == "live" else "", u))
+                except BaseException:  # noqa: BLE001
+                    pass
             t.finished = True
             t.emit({"type": "end"})
             for q in list(t.subscribers):

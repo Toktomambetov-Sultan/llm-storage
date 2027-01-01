@@ -243,6 +243,8 @@ class DeepSleep:
         if not a or not b or a.superseded_by or b.superseded_by:
             return None
         old, new = (a, b) if (a.origin.get("date") or a.created) <= (b.origin.get("date") or b.created) else (b, a)
+        if old.kind == "rule":                # only the user, or a change they are shown, retires a rule
+            return None
         old.superseded_by = new.id
         old.valid_until = new.origin.get("date") or new.created
         old.history.append({"at": N.now_iso(), "what": f"contradicted by {new.id} (found during sleep): {why[:200]}"})

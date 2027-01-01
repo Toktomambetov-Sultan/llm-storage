@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from . import config, intuition
 from . import notes as N
 from . import rerank
+from .adapt import Adapt
 from .evals import Evals, calls_estimate
 from .importer import UPLOAD_MAX, Importer
 from .agent import Agent
@@ -66,6 +67,7 @@ def init_state(load_model: bool = True) -> None:
     S.importer = Importer(S.memory, S.store, S.agent.llm)
     S.bridge = Bridge(S.memory, S.importer)
     S.reflect = S.bridge.reflect = S.agent.reflect = Reflection(S.memory, S.store, S.importer)
+    S.adapt = S.bridge.adapt = S.agent.adapt = Adapt(S.memory, S.reflect)
     S.practice = S.bridge.practice = Practice(S.memory, S.importer)
     S.practice.checker = Checker(S.memory, S.importer, S.practice.data.setdefault("checked", {}))
     S.bridge.llm_of = S.agent.llm
@@ -245,6 +247,7 @@ def delete_chat(cid: str):
     S.agent.forget_chat(cid)
     S.store.delete_chat(cid)
     S.reflect.forget_sources([cid])
+    S.adapt.forget_sources([cid])
     S.practice.forget_sources([cid])
     return {"ok": True}
 
@@ -469,6 +472,7 @@ def delete_note(nid: str):
 def forget_backup(ids: list[str]) -> dict:
     """The user deleted these notes: take them out of the backup's history as well, and say so if that failed."""
     S.reflect.forget(ids)
+    S.adapt.forget(ids)
     S.practice.forget(ids)
     try:
         S.backup.forget(ids)
@@ -548,7 +552,19 @@ async def consolidate(body: SleepIn | None = None):
 @app.get("/api/memory/reflection")
 def reflection():
     """What Brain learned from looking back: rules, questions it could not answer, and the journal."""
-    return S.reflect.view()
+    return {**S.reflect.view(), "changes": S.adapt.view()}
+
+
+@app.post("/api/memory/adapt/{cid}/undo")
+def undo_adapt(cid: str):
+    """Take back something Brain learned from a message. It comes back only if the user asks for it."""
+    r = S.adapt.undo(cid)
+    if not r:
+        raise HTTPException(404, "There is nothing to undo here.")
+    for m in S.store.q("SELECT id, meta FROM messages WHERE meta LIKE ?", (f'%"id": "{cid}"%',)):     # the reply it was shown under
+        if (a := json.loads(m["meta"]).get("adapted")) and a["id"] == cid:
+            S.store.update_message(m["id"], meta={"adapted": {**a, "undone": True}})
+    return r
 
 
 @app.post("/api/memory/reflect")
@@ -623,6 +639,7 @@ def reset_memory():
     S.memory.reset()
     S.backup.erase()
     S.reflect.erase()
+    S.adapt.erase()
     S.practice.erase()
     S.importer.state = {"conversations": {}}      # nothing imported is left, so all of it can come back
     S.importer._save_state()
@@ -665,6 +682,7 @@ def import_forget(body: ImportIn):
         keys = body.keys if body.keys is not None else list(S.importer.state["conversations"])
         r = S.importer.forget(body.keys)
         S.reflect.forget_sources(keys)
+        S.adapt.forget_sources(keys)
         S.practice.forget_sources(keys)
         return {**r, **forget_backup(r.pop("ids"))}
     except RuntimeError:

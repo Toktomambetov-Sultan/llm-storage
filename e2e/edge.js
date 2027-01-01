@@ -233,6 +233,24 @@ const results = [];
     await p.fill('#input', ''); await p.waitForTimeout(500);
   });
 
+  await T('drafts survive fast switching between chats', async () => {
+    const ids = [(await api('POST', '/api/chats', {})).id, (await api('POST', '/api/chats', {})).id, (await api('POST', '/api/chats', {})).id];
+    const open = async (id, wait) => { await p.evaluate(id => App.go('#/chat/' + id), id); await p.waitForTimeout(wait); };
+    await p.route('**/api/chats/c-*', async r => { await new Promise(s => setTimeout(s, 150)); await r.continue(); });   // a slow server makes the gap wide
+    await open(ids[0], 500); await p.fill('#input', 'for the first chat'); await p.waitForTimeout(500);
+    for (const gap of [200, 350, 450, 560]) {             // the other chat's save is still waiting when the first one opens again
+      await open(ids[1], gap); await open(ids[0], 700);
+      assert((await p.inputValue('#input')) === 'for the first chat', `draft lost after ${gap} ms`);
+    }
+    await open(ids[1], 30); await open(ids[2], 700);       // left before it had loaded
+    assert((await p.inputValue('#input')) === '', 'draft leaked into the third chat');
+    await open(ids[1], 700);
+    assert((await p.inputValue('#input')) === '', 'draft leaked into the second chat');
+    await p.unroute('**/api/chats/c-*');
+    await open(ids[0], 500); await p.fill('#input', ''); await p.waitForTimeout(500);
+    for (const id of ids) await api('DELETE', '/api/chats/' + id);
+  });
+
   await T('offline: banner, failed send keeps text, recovery', async () => {
     await p.goto(BASE + '/#/chat'); await p.waitForTimeout(500);
     await p.route('**/api/**', r => r.abort());

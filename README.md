@@ -22,6 +22,8 @@ answers from those.
   between boxes" comes up for "make a dashboard". See [When a memory matters](#when-a-memory-matters).
 - **Self-reflection:** with every deep sleep Brain looks back at how its notes did, weakens those that
   misled, and turns your corrections into rules that new sessions start with.
+- **Adapts with each reply:** a wish like "always answer briefly" becomes a rule at once, is shown under the reply and can be
+  undone. See [Adapting to you](#adapting-to-you).
 - **Practice in idle time:** Brain rehearses with your past requests so that the right note comes to mind, and
   compares notes about a project with its code. See [Practice](#practice-and-checking-notes).
 - **How we build things:** Brain writes one note for each kind of project on how you build it, and follows it when
@@ -258,6 +260,26 @@ search tool: when the recalled notes don't answer the message, it searches in ot
 it says it doesn't know. The memory inspector shows each search. A message that needs no search is not slower; one
 that does takes roughly 4 to 12 seconds longer. That Brain could not find something is never saved as a memory.
 
+## Adapting to you
+
+After each reply the memory model reads your message and the answer before it, and says whether the message is about
+how you want to be helped. What follows is fixed in code ([adapt.py](brain/adapt.py)):
+
+| You say | What happens |
+|---|---|
+| "always", "from now on", "I prefer" | a rule at once, in every chat and Claude Code session |
+| a correction of one answer ("too long") | holds for the rest of that conversation; a rule once a second conversation shows it |
+| anything else, or "just this once" | nothing |
+
+At most one rule changes per message. The model has to quote your words, or nothing is learned. Permissions ("without
+asking", "skip the tests") are never learned, and a habit like pushing stays in its project. Rules you wrote are never
+changed. Every change is shown under the reply and in Memory page → Rules → *Recent changes*, with *Undo*; what you undid comes
+back only if you ask for it with a clear "always". A new session starts with the rules, and open ones get a new rule with their next prompt.
+
+In chats this is one small model call per reply, after the answer, so nothing waits for it. In Claude Code only prompts with words
+like "always", "don't" or "I prefer" are read, within the daily limit of model calls. On 26 made-up messages that the
+wording was not tuned on, read three times each, all 78 readings were as expected; on the 34 it was tuned on, 99 of 102.
+
 ## Your way of building
 
 During deep sleep (also Memory page → *How we build things*, or `brain style --now`) Brain sorts its notes on finished
@@ -404,7 +426,7 @@ brain/      config, notes (markdown files), store (SQLite), embed, llm (Claude +
             redact (secrets are removed on save), linking (links for many notes in one call),
             vectors (search by meaning in memory), backup (the notes' git history), rerank (local cross-encoder), sleep (deep and automatic sleep),
             reflect (looking back: verdicts, rules, open questions), practice (rehearsing with past requests),
-            check (notes against the code), playbook (how we build things), search (the chat's search tool), thought (what matters for a whole job), intuition (the situations a note
+            check (notes against the code), adapt (learning from each message how you want to be helped), playbook (how we build things), search (the chat's search tool), thought (what matters for a whole job), intuition (the situations a note
             matters in), actions (what a tool call says about the work), trouble (troubleshooting
             cases), repos (GitHub repositories), benchmarks (LongMemEval and own-history suites), retrieval_eval
 web/        index.html (app), how.html (explainer), css/, js/

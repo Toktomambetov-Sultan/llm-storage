@@ -45,6 +45,7 @@ LIST_MAX = 500
 BOOK_FITS, BOOK_LEAD = 0.5, 0.08     # how like a request a note on building that kind of thing must be, and by how much more than the next kind:
                            # the wrong kind is worse than none, and a second thought (thought.py) sorts out the unclear ones
 HOW_WE = re.compile(r"\bhow (?:we|the user|they) (?:builds?|makes?|writes?|creates?)\b", re.I)
+WISH_SAME = 0.6         # a note this close to a wish said in the same message only repeats it
 LOOK_POOL, LOOK_CHARS = 14, 160      # sentences the re-ranker reads for one worded search, and how much of each
 RERANK_WEIGHT = 0.7
 RERANK_CHARS = 700       # its share of the final score; the rest is how the note was found
@@ -564,14 +565,24 @@ class MemorySystem:
 
     # ---------------- memorize ----------------
     async def memorize(self, llm, user: str, assistant: str, chat_id: str, model: str,
-                       link_k: int, evolution: bool, known: list[Note]) -> tuple[list[dict], Usage]:
-        """Write the exchange into long-term memory. Returns events for the UI, and token usage."""
+                       link_k: int, evolution: bool, known: list[Note], wish: str = "") -> tuple[list[dict], Usage]:
+        """Write the exchange into long-term memory. Returns events for the UI, and token usage.
+        wish: how the user wants to be helped, learned from this message already (adapt.py). It is kept in that one
+        place: as a note beside it, it would outlive an undo, and hold elsewhere before it should."""
         usage = Usage()
         if SMALL_TALK.match(user):
             return [], usage                  # "thanks", "ok": nothing to remember, so no model call
+        if wish:
+            known = [*known, Note(id="rule", content=f"{wish} (Kept as a rule already: write no note that says how the user wants to be answered or helped.)",
+                                  title="How the user wants to be helped", kind="rule")]
         drafts, u = await llm.extract_notes(redact(user), redact(assistant), known, model)
         usage.add(u)
-        events, u = await self._add_drafts(llm, [d for d in drafts if d.content.strip() and not d.about_gap], chat_id, model, link_k, evolution)
+        drafts = [d for d in drafts if d.content.strip() and not d.about_gap]
+        if wish and drafts:
+            w, *vs = self.embedder.embed([wish, *(f"{d.title}. {d.content}" for d in drafts)])
+            cos = lambda v: float(np.dot(v, w) / max(np.linalg.norm(v) * np.linalg.norm(w), 1e-9))
+            drafts = [d for d, v in zip(drafts, vs) if d.kind == "decision" and not d.lasting or cos(v) < WISH_SAME]
+        events, u = await self._add_drafts(llm, drafts, chat_id, model, link_k, evolution)
         usage.add(u)
         return events, usage
 
@@ -662,6 +673,16 @@ class MemorySystem:
         if decision and decision.action == "skip":
             events.append({"type": "skipped", "title": d.title, "content": d.content})
             return events
+
+        # the wording of a rule changes only through the user or a change they are shown (adapt.py, reflect.py)
+        if decision and decision.target_id in cand_ids and cand_ids[decision.target_id].kind == "rule":
+            t = cand_ids[decision.target_id]
+            if decision.action == "merge":
+                t.strength, t.last_accessed = min(3.0, t.strength + 0.2), N.now_iso()
+                self.save(t, reembed=False)
+                return [{"type": "merged", "id": t.id, "title": t.title, "content": d.content}]
+            if decision.action == "supersede":
+                decision.action = "add"
 
         if decision and decision.action == "merge" and decision.target_id in cand_ids:
             t = cand_ids[decision.target_id]

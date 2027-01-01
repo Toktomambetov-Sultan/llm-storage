@@ -485,6 +485,10 @@ class Store:
         sets = ", ".join(f"{k}=?" for k in kw)
         self.x(f"UPDATE turns SET {sets} WHERE message_id=?", (*kw.values(), message_id))
 
+    def add_turn_memory(self, message_id: str, tokens_in: int, tokens_out: int, cost: float) -> None:
+        self.x("UPDATE turns SET memory_input_tokens=memory_input_tokens+?, memory_output_tokens=memory_output_tokens+?, cost=cost+? WHERE message_id=?",
+               (tokens_in, tokens_out, cost, message_id))
+
     def turns(self, limit: int = 500) -> list[dict]:
         return [dict(r) for r in self.q("SELECT * FROM turns ORDER BY created DESC LIMIT ?", (limit,))]
 

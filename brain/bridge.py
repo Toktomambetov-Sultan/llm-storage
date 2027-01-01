@@ -257,6 +257,7 @@ class Bridge:
         self.reflect = None                        # reflect.Reflection, set by the app
         self.practice = None                       # practice.Practice, set by the app: counts the day's calls
         self.llm_of = None
+        self.adapt = None                          # adapt.Adapt, set by the app: learns from a prompt how the user wants to be helped
         self.loop_: asyncio.AbstractEventLoop | None = None
         self.thinking = 0
         self.thoughts: dict[str, dict] = {}        # transcript -> what a second thought about its last prompt found
@@ -316,7 +317,10 @@ class Bridge:
             begin = self.reflect.at_start(project) if self.reflect else []
             # a session that has nothing yet (new, or just compacted) starts with the rules
             if transcript and not given:
-                rules = [{"id": n.id, "title": n.title, "content": n.content} for n in begin]
+                here = self.adapt.here(f"cc:{Path(transcript).stem}") if self.adapt else []
+                rules = [{"id": n.id, "title": n.title, "content": n.content} for n in [*begin, *here]]
+            elif transcript:                        # learned or changed since this session began
+                rules = [{"id": n.id, "title": n.title, "content": n.content} for n in begin if n.id not in have]
             notes = fit([n for n in notes if n["id"] not in {x.id for x in begin}])
             fits = self.fitting(intuition.parts(query), project, have | {n["id"] for n in notes}, begin)
         if strict and transcript and (notes or rules or fits) and time.perf_counter() - t0 < HOOK_DEADLINE:
@@ -325,6 +329,7 @@ class Bridge:
             self.usage.record(transcript, [{**n, "keywords": kw.get(n["id"], [])} for n in notes] + fits)
         if strict and transcript:
             self.think(query, project, transcript)
+            self.listen(query, project, transcript)
         self.stats["recalls"] += 1
         self.stats["recalled_notes"] += len(notes) + len(fits)
         self.stats["last_recall"] = time.time()
@@ -339,6 +344,27 @@ class Bridge:
         return [{"id": r.note.id, "title": r.note.title, "content": r.note.content, "kind": r.note.kind, "outcome": r.note.outcome,
                  "doubt": r.note.doubt, "source": self.memory.source_of(r.note), "created": r.note.created, "score": round(r.fit, 3), "cue": r.cue}
                 for r in self.memory.fitting(texts, project, exclude | said | idle, **kw)]
+
+    # ---- adapting ----
+    def listen(self, prompt: str, project: str, transcript: str) -> None:
+        """Does this prompt say how the user wants to be helped? In the background; most prompts are not even looked at."""
+        from .adapt import WISH                    # they build on this module
+        from .reflect import CORRECTION
+        llm = self.llm_of() if self.llm_of else None
+        if (not self.adapt or not self.loop_ or not config.load_settings().auto_reflect or not _usable(llm)
+                or not (CORRECTION.search(prompt[:600]) or WISH.search(prompt[:600])) or not self.practice or not self.practice.calls.take("adapt")):
+            return
+        asyncio.run_coroutine_threadsafe(self._listen(llm, prompt, project, transcript), self.loop_)
+
+    async def _listen(self, llm, prompt: str, project: str, transcript: str) -> None:
+        try:
+            conv = await asyncio.to_thread(parse_claude_code, Path(transcript))
+            last = next((t.assistant for t in reversed(conv.turns) if t.assistant), "") if conv else ""
+            change, _ = await self.adapt.look(llm, config.load_settings().memory_model, prompt, last[-2500:], f"cc:{Path(transcript).stem}", project)
+            if change:
+                self.stats["adapted"] = self.stats.get("adapted", 0) + 1
+        except Exception as e:  # noqa: BLE001 - the session goes on without it
+            self.stats["adapt_error"] = str(e)[:200]
 
     # ---- a second thought ----
     def think(self, request: str, project: str, transcript: str) -> None:

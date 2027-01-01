@@ -88,7 +88,8 @@ class Calls:
     def today(self) -> dict:
         d = self.data.get("calls") or {}
         if d.get("day") != date.today().isoformat():
-            d = self.data["calls"] = {"day": date.today().isoformat(), "thought": 0, "practice": 0, "check": 0}
+            d = self.data["calls"] = {"day": date.today().isoformat(), "thought": 0, "practice": 0, "check": 0, "adapt": 0}
+        d.setdefault("adapt", 0)
         return d
 
     @staticmethod
@@ -99,8 +100,8 @@ class Calls:
         d = self.today()
         if what == "thought":
             # what the rest used already need not be kept free for it
-            return self.limit() - sum(d[k] for k in ("thought", "practice", "check")) - max(0, min(RESERVE, self.limit() // 3) - d["practice"] - d["check"])
-        return self.limit() - d["thought"] - d["practice"] - d["check"]
+            return self.limit() - sum(d[k] for k in ("thought", "practice", "check", "adapt")) - max(0, min(RESERVE, self.limit() // 3) - d["practice"] - d["check"])
+        return self.limit() - d["thought"] - d["practice"] - d["check"] - d["adapt"]
 
     def take(self, what: str) -> bool:
         with self.lock:

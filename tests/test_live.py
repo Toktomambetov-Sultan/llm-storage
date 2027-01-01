@@ -10,6 +10,7 @@ import anthropic
 import httpx
 import pytest
 
+from brain.adapt import Sign
 from brain.llm import ClaudeLLM, Extraction, LinkChoice, LinkDecision, NoteDraft
 
 
@@ -263,7 +264,8 @@ def test_link_decision_supersede_and_evolve(live):
     decision = LinkDecision(action="supersede", target_id=old["id"], merged_content="",
                             links=[LinkChoice(id=old["id"], why="same home, changed")],
                             evolve=[])
-    fake.parsed = [NS(parsed_output=Extraction(notes=[new]), stop_reason="end_turn", usage=usage(10, 2)),
+    fake.parsed = [NS(parsed_output=Sign(kind="none"), stop_reason="end_turn", usage=usage(10, 2)),       # adapt.py reads the message first
+                   NS(parsed_output=Extraction(notes=[new]), stop_reason="end_turn", usage=usage(10, 2)),
                    NS(parsed_output=decision, stop_reason="end_turn", usage=usage(10, 2))]
     ev = send(c, cid, "I moved to Porto.")
     kinds = [e["type"] for e in [e for e in ev if e["type"] == "memory"][0]["events"]]

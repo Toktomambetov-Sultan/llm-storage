@@ -208,7 +208,7 @@ const MemoryPage = {
     catch (e) { line.textContent = e.message; return; }
     if (!document.contains(line)) return;
     const s = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
-    const used = v.today.thought + v.today.practice + v.today.check, score = v.scores.filter(x => x.of).at(-1), last = v.journal[0];
+    const used = v.today.thought + v.today.practice + v.today.check + v.today.adapt, score = v.scores.filter(x => x.of).at(-1), last = v.journal[0];
     line.textContent = !v.limit ? 'Off: the daily limit of model calls is 0 (Settings, Memory).'
       : !last ? 'Brain rehearses with your past requests once a day and checks notes against the code. Nothing yet.'
       : [score && `The right note came up for ${score.right} of ${score.of} past requests.`, v.doubted.length ? `${s(v.doubted.length, 'note')} may be out of date.` : '', `Last practised ${App.when(last.at)}.`].filter(Boolean).join(' ');
@@ -227,7 +227,7 @@ const MemoryPage = {
       ${v.doubted.length ? `<section><h4>May be out of date</h4><div class="rf-list">${v.doubted.map(x => `<div class="pr-doubt"><button class="rf-note" data-note="${x.id}">${esc(x.title)}</button><span class="chip">${esc(x.source)}</span><p>The code now: ${esc(x.doubt)}</p><div class="row"><button data-true="${x.id}">Still true</button><button data-note="${x.id}">Open note</button></div></div>`).join('')}</div></section>` : ''}
       <section><h4>Model calls today</h4>
         <div class="bar s" title="${used} of ${v.limit}"><i style="width:${v.limit ? Math.min(100, used / v.limit * 100) : 0}%"></i></div>
-        <p class="meta pr-calls">${used} of ${v.limit}: ${v.today.thought} on what matters for your prompts, ${v.today.practice} on practice, ${v.today.check} on checking notes.</p></section>
+        <p class="meta pr-calls">${used} of ${v.limit}: ${v.today.thought} on what matters for your prompts, ${v.today.practice} on practice, ${v.today.check} on checking notes, ${v.today.adapt} on adapting to you.</p></section>
       ${v.journal.length ? `<section><h4>Journal</h4>${v.journal.map(entry).join('')}</section>` : ''}
       <div class="row"><button id="m-practice-now"${v.running || used >= v.limit ? ' disabled' : ''}>${v.running ? '<span class="spinner"></span> Practising…' : `${icon('play')} Practise now`}</button><span class="meta">${!v.limit ? 'Off in Settings' : used >= v.limit ? 'Today’s calls are used up' : 'Takes a few minutes'}</span></div>`;
     $$('[data-note]', body).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
@@ -333,7 +333,14 @@ const MemoryPage = {
         <button class="primary" id="r-add">Add rule</button>
       </form>
       ${all.length ? `<div class="rf-list">${all.map(x => `<button class="rf-lesson" data-note="${x.id}"><b>${esc(x.title)}</b>${x.content !== x.title ? `<span>${esc(x.content)}</span>` : ''}<span class="rf-chips"><span class="chip">${esc(x.project || 'everywhere')}</span><span class="chip">${x.learned ? 'learned' : 'yours'}</span>${x.given ? '' : '<span class="chip warn" title="Stronger rules fill the space at the start of a session. Delete or shorten some to make room.">doesn’t fit</span>'}</span></button>`).join('')}</div>`
-        : '<p class="meta">When you correct the same thing in two conversations, or say “always” or “from now on”, it becomes a rule by itself.</p>'}`;
+        : ''}
+      <p class="meta">Brain adapts with each message. Say “always”, “from now on” or “I prefer”, and it becomes a rule at once. A correction holds for the rest of that conversation, and becomes a rule when a second conversation shows it too. Your own rules are never changed.</p>
+      ${v.changes?.length ? `<section><h4>Recent changes</h4><div class="rf-list">${v.changes.map(c => `<div class="pr-doubt"><b>${esc(c.title)}</b><p>${esc(c.rule)}</p>${c.before ? `<p class="meta">Before: ${esc(c.before)}</p>` : ''}<p class="meta">${App.when(c.at)}, because you ${c.why === 'said twice' ? 'said it in two conversations' : 'said so'}</p><div class="row">${c.undone || !c.there ? '<span class="chip">undone</span>' : `<button data-undo="${c.id}">Undo</button>`}</div></div>`).join('')}</div></section>` : ''}`;
+    $$('[data-undo]', box).forEach(b => b.onclick = async () => {
+      try { await App.busy(b, () => App.api('POST', `/api/memory/adapt/${b.dataset.undo}/undo`)); App.flash('Undone. It only comes back if you ask for it.'); App.poll(); this.refresh(); }
+      catch (e) { App.flash(e.message, { bad: true }); }
+      this.loadReflection();
+    });
     $$('[data-note]', box).forEach(b => b.onclick = () => NoteView.open(b.dataset.note));
     $('#r-form').onsubmit = async e => {
       e.preventDefault();

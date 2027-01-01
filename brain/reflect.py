@@ -221,6 +221,7 @@ class Reflection:
         self.path = config.DATA_DIR / "reflection.json"
         self.lock = threading.RLock()
         self.running = False
+        self.refused = None                  # adapt.Adapt.refused: is this something the user took back?
         try:
             self.data = json.loads(self.path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
@@ -572,6 +573,8 @@ class Reflection:
                     old.origin["project"] = old.scope = ""
                 m.save(old)
                 return {"id": old.id, "title": old.title, "updated": True}
+            if not old and self.refused and self.refused(content):
+                return None
             k = len(notes) or len(src)
             n = Note(id=m.fresh_id(), content=content, title=title, kind="rule", scope=project, cues=[], tags=["how to work"], importance=0.8,
                      context=f"Drawn by reflection from {k} {'note' if notes else 'correction'}{'s' if k != 1 else ''}{'' if notes else ' by the user'}.",

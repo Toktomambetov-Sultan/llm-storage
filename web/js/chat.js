@@ -61,6 +61,7 @@ const ChatPage = {
   unmount() {
     this.detach();
     this.saveDraft();
+    this._draft = null;
     removeEventListener('keydown', this._keyStop);
   },
 
@@ -102,9 +103,11 @@ const ChatPage = {
   busy() { return !!(this.live && !this.live.answerDone); },
 
   // ---------------- drafts ----------------
+  // The text in the box belongs to the chat it was loaded for (_draft), which for a moment is not the
+  // chat that is opening: saving it under chatId would overwrite the other chat's draft.
   draftKey() { return 'draft:' + (this.chatId || 'new'); },
-  saveDraft() { if (!this.inp) return; const v = this.inp.value; v.trim() ? localStorage.setItem(this.draftKey(), v) : localStorage.removeItem(this.draftKey()); },
-  loadDraft() { this.inp.value = localStorage.getItem(this.draftKey()) || ''; this.onInput(); },
+  saveDraft() { clearTimeout(this._dt); if (!this.inp || !this._draft) return; const v = this.inp.value; v.trim() ? localStorage.setItem(this._draft, v) : localStorage.removeItem(this._draft); },
+  loadDraft() { this._draft = this.draftKey(); this.inp.value = localStorage.getItem(this._draft) || ''; this.onInput(); },
 
   // ---------------- rendering ----------------
   render() {
@@ -216,7 +219,7 @@ const ChatPage = {
     const time = new Date(m.created * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
     const looked = isLive && streaming && this.live.looked;        // it just searched its memory again
     const phase = !streaming ? '' : looked ? `Searched memory for “${esc(looked.searches[0] || '')}”: ${looked.found ? `${looked.found} more` : 'nothing more'}…` : text ? '' : this.live.phase === 'recall' ? 'Searching memory…' : 'Thinking…';
-    const err = meta.error;
+    const err = meta.error, adapted = meta.adapted;
     const stats = !streaming && meta.latency_ms ? `${App.ms(meta.latency_ms)}${meta.output_tokens ? ` · ${App.num(meta.output_tokens)} tokens out` : ''}` : '';
     return `<div class="msg asst${last ? ' last' : ''}${this.selected === m.id ? ' sel' : ''}" data-id="${m.id}">
       <div class="msg-head"><span class="av">${icon('brain')}</span><b>Brain</b><span class="meta">${time}${model ? ' · ' + esc(model) : ''}</span></div>
@@ -230,6 +233,7 @@ const ChatPage = {
       ${streaming ? '' : `<div class="msg-foot">
         ${meta.memory_on === false ? '<span class="chip" title="Memory was off for this reply">memory off</span>' : `<button class="chip accent" data-act="inspect" title="Show what was recalled">${icon('brain')} ${rec.length} memor${rec.length === 1 ? 'y' : 'ies'}${src.length ? ` · ${src.length} from repositories` : ''}</button>`}
         ${memorizing ? `<span class="chip"><span class="dot mem"></span> writing to memory…</span>` : written ? `<button class="chip good" data-act="inspect" title="Show what was written">${icon('plusnote')} ${written} note${written === 1 ? '' : 's'} written</button>` : ''}
+        ${adapted && !adapted.undone ? `<span class="chip good adapted" title="${esc(adapted.rule)}">${icon('evolve')}<span>${{ here: 'In this chat', learned: 'Learned', changed: 'Changed a rule' }[adapted.what]}: ${esc(adapted.title)}</span><button data-act="undo-adapt" aria-label="Undo: ${esc(adapted.title)}">Undo</button></span>` : ''}
         <span class="msg-stats">${stats}</span>
         <span class="spacer"></span>
         <div class="msg-acts">
@@ -246,6 +250,17 @@ const ChatPage = {
     return `<div class="msg asst"><div class="msg-err">${icon('alert')}<span class="grow">${esc(this.orphanError)}</span><button data-act="regen">${icon('retry')} Retry</button><button data-act="dismiss" class="ghost">Dismiss</button></div></div>`;
   },
 
+  async undoAdapt(m, b) {
+    b.disabled = true;
+    try {
+      await App.api('POST', `/api/memory/adapt/${m.meta.adapted.id}/undo`);
+      App.flash('Undone. It only comes back if you ask for it.');
+    } catch (e) { App.flash(e.status === 404 ? 'This was undone already.' : e.message, { bad: e.status !== 404 }); if (e.status !== 404) { b.disabled = false; return; } }
+    m.meta = { ...m.meta, adapted: { ...m.meta.adapted, undone: true } };
+    this.rerenderMessage(m.id);
+    App.poll();
+  },
+
   bindMessages() {
     $$('.msg', this.inner).forEach(el => {
       const id = el.dataset.id;
@@ -257,6 +272,7 @@ const ChatPage = {
         else if (act === 'edit') this.startEdit(id);
         else if (act === 'regen') this.regenerate();
         else if (act === 'inspect') { this.selected = id; this.toggleInspector(true); }
+        else if (act === 'undo-adapt') this.undoAdapt(m, b);
         else if (act === 'dismiss') { this.orphanError = null; this.renderLog(); }
       });
     });
@@ -372,7 +388,7 @@ const ChatPage = {
       if (!this.chatId) {
         const c = await App.api('POST', '/api/chats', {});
         localStorage.removeItem('draft:new');
-        this.chatId = c.id; this.chat = c;
+        this.chatId = c.id; this.chat = c; this._draft = this.draftKey();
         history.replaceState(null, '', `#/chat/${c.id}`);
         App.refreshChats();
         this.renderHead();
@@ -598,6 +614,11 @@ const ChatPage = {
         this.renderSend();
         this.scrollBottom();
         App.refreshChats();
+        break;
+      }
+      case 'adapted': {                          // what the message said about how to help
+        const m = this.messages.find(x => x.id === L.assistantId);
+        if (m) { m.meta = { ...m.meta, adapted: ev.change }; this.rerenderMessage(m.id); }
         break;
       }
       case 'memory': {
